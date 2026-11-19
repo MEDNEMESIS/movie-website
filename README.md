@@ -631,6 +631,9 @@ DEBUG=True
 ALLOWED_HOSTS=127.0.0.1,localhost
 CSRF_TRUSTED_ORIGINS=
 
+# Postgres for Vercel/production (e.g. Neon). Leave empty locally to use SQLite.
+DATABASE_URL=
+
 # --- Email (password reset, README §15) ---
 EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend
 EMAIL_HOST=smtp.gmail.com
@@ -668,6 +671,7 @@ SECURE_SSL_REDIRECT=True
 | `DEBUG` | No | `True` | `False` in production. Enables secure cookies + HSTS when off |
 | `ALLOWED_HOSTS` | Yes (production) | `127.0.0.1,localhost` | Comma-separated hostnames, e.g. `fenatulabe.com,www.fenatulabe.com` |
 | `CSRF_TRUSTED_ORIGINS` | Yes (production) | empty | Full origins incl. scheme, e.g. `https://fenatulabe.com` |
+| `DATABASE_URL` | No locally, yes on Vercel | empty → SQLite | Postgres URL (Neon etc.). When set, Postgres replaces SQLite |
 | `EMAIL_BACKEND` | No | console backend | Local dev prints reset links to the terminal |
 | `EMAIL_HOST` / `EMAIL_PORT` / `EMAIL_USE_TLS` | No | `localhost` / `587` / `True` | SMTP server for real password-reset emails |
 | `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | No | empty | SMTP credentials (use an app password, not your login) |
@@ -692,5 +696,85 @@ SECURE_SSL_REDIRECT=True
 - Production checklist: new `SECRET_KEY`, `DEBUG=False`, real `ALLOWED_HOSTS`,
   `CSRF_TRUSTED_ORIGINS`, SMTP credentials, and the live Bunny/Pesapal values.
 - Check that it loads: `python manage.py check` (prints systems check results, no env errors).
+
+---
+
+## 18. Testing on Vercel
+
+Vercel runs each request in a serverless function with a read-only filesystem, so the local
+SQLite file cannot be used there. The project is already wired for Vercel:
+
+- `DATABASE_URL` switches Django from SQLite to Postgres (`config/settings.py`, via `dj-database-url`).
+- WhiteNoise serves `/static/` when `DEBUG=False` (`requirements.txt`, `STORAGES`).
+- When Vercel sets its `VERCEL` env var, settings automatically allow all `*.vercel.app` hosts
+  and CSRF origins, so preview URLs work without edits.
+
+### 18.1 One-time setup
+
+1. **Create a free Postgres** at [neon.tech](https://neon.tech) (or Supabase) and copy the
+   connection string — it looks like
+   `postgresql://user:password@ep-xxx.eu-central-1.aws.neon.tech/neondb?sslmode=require`.
+2. **Vercel → Project → Settings → Environment Variables** (enable for Production *and*
+   Preview). Add:
+
+   | Variable | Value |
+   | --- | --- |
+   | `DATABASE_URL` | your Neon connection string |
+   | `DEBUG` | `False` |
+   | `SECRET_KEY` | a new random key (generate with the command in §17.1) |
+   | `CSRF_TRUSTED_ORIGINS` | optional — `*.vercel.app` is added automatically by the app |
+   | `BUNNY_LIBRARY_ID` / `BUNNY_API_KEY` / `BUNNY_CDN_HOSTNAME` / `BUNNY_WEBHOOK_SECRET` | as in `.env` |
+   | `PESAPAL_ENV` / `PESAPAL_CONSUMER_KEY` / `PESAPAL_CONSUMER_SECRET` | sandbox values for testing |
+
+3. **Vercel → Settings → Build & Development Settings** — set the Build Command to:
+
+   ```bash
+   python manage.py collectstatic --noinput && python manage.py migrate
+   ```
+
+4. **Create tables and an admin user** against the Neon database, from your machine:
+
+   ```bash
+   # Git Bash / Linux / macOS
+   export DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require"
+   python manage.py migrate
+   python manage.py createsuperuser
+
+   # Windows PowerShell
+   $env:DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require"
+   python manage.py migrate
+   python manage.py createsuperuser
+
+   # Windows cmd
+   set DATABASE_URL=postgresql://...neon.tech/neondb?sslmode=require
+   python manage.py migrate && python manage.py createsuperuser
+   ```
+
+5. **Redeploy** (env-var changes only take effect on a new deployment: `vercel --prod` or
+   push a commit). Then open:
+
+   - Site: `https://<your-project>.vercel.app/`
+   - Admin: `https://<your-project>.vercel.app/admin/` — log in with the superuser from step 4
+
+### 18.2 Testing payments on Vercel
+
+Sandbox Pesapal must be able to reach the deployment's IPN endpoint:
+
+```bash
+python manage.py pesapal_register_ipn https://<your-project>.vercel.app/api/billing/ipn/
+```
+
+Put the printed `PESAPAL_IPN_ID` into Vercel's env vars and redeploy. The same applies to the
+Bunny webhook (README §8) — it needs the public Vercel URL too.
+
+### 18.3 Vercel caveats
+
+- Every request may hit a fresh instance, so the Pesapal access-token cache (in-memory) is
+  rebuilt occasionally — harmless, just one extra auth call.
+- Uploaded files are not supported (read-only FS), but this project uploads videos straight
+  to Bunny via TUS, so nothing local is written.
+- Vercel is fine for a demo/test deployment; a small VPS (see `recommendations.md`) remains the
+  cheaper, simpler option for production.
+- Never use live Pesapal keys or `DEBUG=True` on a public preview URL.
 
 
