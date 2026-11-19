@@ -1,10 +1,19 @@
 import logging
+import time
 from datetime import timedelta
 
+from django.conf import settings
+from django.contrib.sessions.backends.base import UpdateError
+from django.contrib.sessions.exceptions import SessionInterrupted
+from django.contrib.sessions.middleware import SessionMiddleware
 from django.db import DatabaseError
 from django.utils import timezone
+from django.utils.cache import patch_vary_headers
+from django.utils.http import http_date
 
 from .models import UserDevice
+
+ADMIN_SESSION_COOKIE = "admin_sessionid"
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +47,69 @@ def describe_device(user_agent):
     else:
         browser = ""
     return (f"{browser} on {device}" if browser else device)[:80], kind
+
+
+class SplitAdminSessionMiddleware(SessionMiddleware):
+    """Give /admin/ its own session cookie.
+
+    Django stores one login per session, so signing out of the site would also
+    sign staff out of the admin. A separate cookie keeps the two independent.
+    """
+
+    def _cookie_name(self, request):
+        return ADMIN_SESSION_COOKIE if request.path.startswith("/admin") else settings.SESSION_COOKIE_NAME
+
+    def process_request(self, request):
+        request.session_cookie_name = self._cookie_name(request)
+        request.session = self.SessionStore(request.COOKIES.get(request.session_cookie_name))
+
+    def process_response(self, request, response):
+        name = getattr(request, "session_cookie_name", settings.SESSION_COOKIE_NAME)
+        try:
+            accessed = request.session.accessed
+            modified = request.session.modified
+            empty = request.session.is_empty()
+        except AttributeError:
+            return response
+        if name in request.COOKIES and empty:
+            response.delete_cookie(
+                name,
+                path=settings.SESSION_COOKIE_PATH,
+                domain=settings.SESSION_COOKIE_DOMAIN,
+                samesite=settings.SESSION_COOKIE_SAMESITE,
+            )
+            need_vary_cookie = True
+        else:
+            need_vary_cookie = accessed
+            if (modified or settings.SESSION_SAVE_EVERY_REQUEST) and not empty:
+                if request.session.get_expire_at_browser_close():
+                    max_age = None
+                    expires = None
+                else:
+                    max_age = request.session.get_expiry_age()
+                    expires = http_date(time.time() + max_age)
+                if response.status_code < 500:
+                    try:
+                        request.session.save()
+                    except UpdateError:
+                        raise SessionInterrupted(
+                            "The request's session was deleted before the request completed."
+                        )
+                    response.set_cookie(
+                        name,
+                        request.session.session_key,
+                        max_age=max_age,
+                        expires=expires,
+                        domain=settings.SESSION_COOKIE_DOMAIN,
+                        path=settings.SESSION_COOKIE_PATH,
+                        secure=settings.SESSION_COOKIE_SECURE or None,
+                        httponly=settings.SESSION_COOKIE_HTTPONLY or None,
+                        samesite=settings.SESSION_COOKIE_SAMESITE,
+                    )
+                    need_vary_cookie = True
+        if need_vary_cookie:
+            patch_vary_headers(response, ("Cookie",))
+        return response
 
 
 class DeviceSessionMiddleware:

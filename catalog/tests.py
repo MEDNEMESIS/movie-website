@@ -686,7 +686,11 @@ class AdminTests(TestCase):
             merchant_reference="m", order_tracking_id="otid",
             status=Payment.Status.COMPLETE, subscription=self.sub,
         )
-        self.client.force_login(self.superuser)
+        # The admin keeps its own session cookie, so authenticate through its login.
+        self.client.post(
+            "/admin/login/",
+            {"username": "admin@example.com", "password": "pw123456", "next": "/admin/"},
+        )
 
     def test_subscription_change_form_renders(self):
         resp = self.client.get(f"/admin/catalog/subscription/{self.sub.pk}/change/")
@@ -726,6 +730,36 @@ class AdminTests(TestCase):
         pending.refresh_from_db()
         self.assertEqual(pending.status, Payment.Status.COMPLETE)
         self.assertTrue(billing.has_access(self.user))
+
+
+# --------------------------------------------------------------------------- #
+# Admin sessions stay independent from site sessions
+# --------------------------------------------------------------------------- #
+class AdminSessionIsolationTests(TestCase):
+    def setUp(self):
+        self.viewer = make_user(email="viewer@example.com")
+        self.staff = User.objects.create_superuser("boss@example.com", "boss@example.com", "pw123456")
+
+    def sign_in_both(self):
+        post_json(self.client, "/api/auth/login/", {"email": "viewer@example.com", "password": "pw123456"})
+        self.client.post("/admin/login/", {"username": "boss@example.com", "password": "pw123456", "next": "/admin/"})
+
+    def test_admin_uses_its_own_session_cookie(self):
+        self.sign_in_both()
+        self.assertIn("sessionid", self.client.cookies)
+        self.assertIn("admin_sessionid", self.client.cookies)
+
+    def test_site_logout_keeps_admin_signed_in(self):
+        self.sign_in_both()
+        self.client.post("/api/auth/logout/")
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 302)
+
+    def test_admin_logout_keeps_site_signed_in(self):
+        self.sign_in_both()
+        self.client.post("/admin/logout/")
+        self.assertEqual(self.client.get("/admin/").status_code, 302)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
 
 
 # --------------------------------------------------------------------------- #

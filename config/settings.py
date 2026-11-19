@@ -37,9 +37,9 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
-    "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
+    "catalog.middleware.SplitAdminSessionMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "catalog.middleware.DeviceSessionMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",

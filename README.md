@@ -773,6 +773,10 @@ Bunny webhook (README §8) — it needs the public Vercel URL too.
   rebuilt occasionally — harmless, just one extra auth call.
 - Uploaded files are not supported (read-only FS), but this project uploads videos straight
   to Bunny via TUS, so nothing local is written.
+- Admin image **uploads** (`poster_file`, `backdrop_file`, VJ `photo_file`) still write to
+  `MEDIA_ROOT` and raise `OSError: [Errno 30] Read-only file system: '/var/task/media'` on
+  Vercel. Use the matching URL fields (`poster`, `backdrop`, `photo`) instead and leave the
+  file fields empty — the template helpers fall back to the URL whenever no file is uploaded.
 - Vercel is fine for a demo/test deployment; a small VPS (see `recommendations.md`) remains the
   cheaper, simpler option for production.
 - Never use live Pesapal keys or `DEBUG=True` on a public preview URL.
