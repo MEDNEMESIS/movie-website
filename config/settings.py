@@ -15,6 +15,13 @@ ALLOWED_HOSTS = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "127.0.0.1,localh
 # Required in production, e.g. https://fenatulabe.com  https://www.fenatulabe.com
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
 
+# Vercel preview/production URLs use *.vercel.app hostnames that change per deploy.
+if os.getenv("VERCEL"):
+    if ".vercel.app" not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(".vercel.app")
+    if "https://*.vercel.app" not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append("https://*.vercel.app")
+
 INSTALLED_APPS = [
     "jazzmin",
     "django.contrib.admin",
