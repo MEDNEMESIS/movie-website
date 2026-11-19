@@ -101,6 +101,9 @@ USE_TZ = True
 
 LOGIN_URL = "/login.html"
 
+# Site logins stay signed in until the user clicks Sign out (cookie lifetime cap).
+SESSION_LIFETIME_DAYS = int(os.getenv("SESSION_LIFETIME_DAYS", "365"))
+
 # Email — used to send password-reset links.
 # Defaults to the console backend so links print to the Django console/log in local dev.
 # In production set EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend + SMTP vars.
@@ -110,6 +113,8 @@ EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() in {"1", "true", "yes"}
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+# Keep a slow/unreachable SMTP server from stalling the request (serverless timeouts).
+EMAIL_TIMEOUT = int(os.getenv("EMAIL_TIMEOUT", "15"))
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "Fena Tulabe <no-reply@fenatulabe.demo>")
 # How long a reset link stays valid (seconds). Default: 1 hour.
 PASSWORD_RESET_TIMEOUT = int(os.getenv("PASSWORD_RESET_TIMEOUT", "3600"))

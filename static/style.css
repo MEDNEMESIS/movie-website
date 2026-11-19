@@ -1044,6 +1044,25 @@ body.light-mode .footer-top-btn {
   resize: vertical;
 }
 
+.remember-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  font-size: 14px;
+  color: #cfcfcf;
+  cursor: pointer;
+  user-select: none;
+}
+
+.remember-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #4dbf00;
+  cursor: pointer;
+}
+
 .form-help {
   display: flex;
   justify-content: space-between;

@@ -1,11 +1,14 @@
 import json
+import re
 from decimal import Decimal
 from unittest import mock
+from urllib.parse import parse_qs, urlparse
 
 from django.contrib import admin
 from django.contrib.auth.models import User
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.contrib.sessions.backends.db import SessionStore
+from django.core import mail
 from django.core.cache import cache
 from django.test import Client, RequestFactory, TestCase, override_settings
 from django.utils import timezone
@@ -515,6 +518,44 @@ class SessionViewTests(TestCase):
         self.assertIn("no-store", resp["Cache-Control"])
 
 
+class SessionLifetimeTests(TestCase):
+    def setUp(self):
+        self.user = make_user(email="login@example.com")
+
+    def login(self, **extra):
+        return post_json(
+            self.client,
+            "/api/auth/login/",
+            {"email": "login@example.com", "password": "pw123456", **extra},
+        )
+
+    def test_remember_me_keeps_the_session(self):
+        self.assertEqual(self.login(remember=True).status_code, 200)
+        session = self.client.session
+        self.assertFalse(session.get_expire_at_browser_close())
+        self.assertAlmostEqual(session.get_expiry_age(), 365 * 24 * 60 * 60, delta=60)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+
+    def test_without_remember_me_session_dies_with_browser(self):
+        self.assertEqual(self.login(remember=False).status_code, 200)
+        self.assertTrue(self.client.session.get_expire_at_browser_close())
+
+    def test_missing_flag_behaves_like_unchecked(self):
+        self.assertEqual(self.login().status_code, 200)
+        self.assertTrue(self.client.session.get_expire_at_browser_close())
+
+    def test_signup_also_persists_the_session(self):
+        resp = post_json(
+            self.client,
+            "/api/auth/signup/",
+            {"name": "New Viewer", "email": "new@example.com", "password": "pw123456"},
+        )
+        self.assertEqual(resp.status_code, 201)
+        session = self.client.session
+        self.assertFalse(session.get_expire_at_browser_close())
+        self.assertAlmostEqual(session.get_expiry_age(), 365 * 24 * 60 * 60, delta=60)
+
+
 class PaywallTests(TestCase):
     def setUp(self):
         self.movie = Movie.objects.create(
@@ -1015,3 +1056,91 @@ class ReferralTests(TestCase):
     def test_offer_not_shown_to_people_who_were_not_invited(self):
         self.client.force_login(self.inviter)
         self.assertIsNone(self.client.get("/api/auth/me/").json()["user"]["invite_offer"])
+
+
+# --------------------------------------------------------------------------- #
+# Password reset
+# --------------------------------------------------------------------------- #
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class PasswordResetTests(TestCase):
+    def setUp(self):
+        self.client = Client(SERVER_NAME="127.0.0.1")
+        self.user = make_user(email="reset@example.com", password="oldpass123")
+
+    def request_reset(self, email="reset@example.com"):
+        return post_json(self.client, "/api/auth/password-reset/", {"email": email})
+
+    def link_parts(self):
+        body = mail.outbox[0].body
+        link = re.search(r"https?://\S+", body).group(0)
+        query = parse_qs(urlparse(link).query)
+        return query["uid"][0], query["token"][0]
+
+    def confirm(self, uid, token, password):
+        return post_json(
+            self.client,
+            "/api/auth/password-reset-confirm/",
+            {"uid": uid, "token": token, "password": password},
+        )
+
+    def test_request_emails_a_reset_link(self):
+        resp = self.request_reset()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"ok": True})
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["reset@example.com"])
+        self.assertIn("/reset-password.html?", mail.outbox[0].body)
+
+    def test_unknown_email_gets_identical_answer_and_no_mail(self):
+        resp = self.request_reset("nobody@example.com")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"ok": True})
+        self.assertEqual(mail.outbox, [])
+
+    def test_email_lookup_is_case_insensitive(self):
+        resp = self.request_reset("RESET@Example.COM")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_confirm_sets_new_password_and_allows_login(self):
+        self.request_reset()
+        uid, token = self.link_parts()
+        resp = self.confirm(uid, token, "BrandNew99")
+        self.assertEqual(resp.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("BrandNew99"))
+        login = post_json(
+            self.client, "/api/auth/login/", {"email": "reset@example.com", "password": "BrandNew99"}
+        )
+        self.assertEqual(login.status_code, 200)
+
+    def test_link_is_single_use(self):
+        self.request_reset()
+        uid, token = self.link_parts()
+        self.assertEqual(self.confirm(uid, token, "BrandNew99").status_code, 200)
+        again = self.confirm(uid, token, "OtherPass99")
+        self.assertEqual(again.status_code, 400)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("BrandNew99"))
+
+    def test_bad_token_leaves_password_untouched(self):
+        self.request_reset()
+        uid, _ = self.link_parts()
+        resp = self.confirm(uid, "not-a-real-token", "BrandNew99")
+        self.assertEqual(resp.status_code, 400)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("oldpass123"))
+
+    def test_short_password_is_rejected(self):
+        self.request_reset()
+        uid, token = self.link_parts()
+        resp = self.confirm(uid, token, "abc")
+        self.assertEqual(resp.status_code, 400)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("oldpass123"))
+
+    def test_smtp_failure_does_not_leak_or_500(self):
+        with mock.patch("catalog.views.send_mail", side_effect=OSError("smtp unreachable")):
+            resp = self.request_reset()
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json(), {"ok": True})

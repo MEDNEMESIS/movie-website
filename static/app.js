@@ -1505,6 +1505,7 @@ function bindAuthForms() {
         body: JSON.stringify({
           email: document.getElementById("email").value.trim(),
           password: document.getElementById("password").value,
+          remember: document.getElementById("remember").checked,
         }),
       });
       const data = await res.json().catch(() => ({}));

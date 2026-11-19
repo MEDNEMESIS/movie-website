@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 
 from django.conf import settings
@@ -31,6 +32,8 @@ from .models import (
     VJ,
     WatchlistItem,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _json_error(message, status=400):
@@ -290,6 +293,7 @@ def signup(request):
         Referral.objects.create(inviter=referral_profile.user, invitee=user)
     billing.start_trial(user)
     login(request, user)
+    request.session.set_expiry(settings.SESSION_LIFETIME_DAYS * 24 * 60 * 60)
     return JsonResponse(_me(user), status=201)
 
 
@@ -303,6 +307,12 @@ def login_view(request):
     if user is None:
         return _json_error("No matching Fena Tulabe account. Check your details or sign up.", 401)
     login(request, user)
+    # Remember me keeps the session for SESSION_LIFETIME_DAYS; otherwise the
+    # cookie dies when the browser closes.
+    if data.get("remember"):
+        request.session.set_expiry(settings.SESSION_LIFETIME_DAYS * 24 * 60 * 60)
+    else:
+        request.session.set_expiry(0)
     return JsonResponse(_me(user))
 
 
@@ -364,24 +374,28 @@ def password_reset_request(request):
     generic = JsonResponse({"ok": True})
     try:
         user = User.objects.get(email=email)
-    except User.DoesNotExist:
+    except (User.DoesNotExist, User.MultipleObjectsReturned):
         return generic
     uid = urlsafe_base64_encode(force_bytes(user.pk))
     token = default_token_generator.make_token(user)
     base = request.build_absolute_uri("/").rstrip("/")
     link = f"{base}/reset-password.html?uid={uid}&token={token}"
     minutes = max(1, settings.PASSWORD_RESET_TIMEOUT // 60)
-    send_mail(
-        subject="Reset your Fena Tulabe password",
-        message=(
-            f"Hi {user.get_full_name() or user.username},\n\n"
-            f"Open this link to choose a new password:\n{link}\n\n"
-            f"It expires in {minutes} minutes. "
-            "If you didn't request a reset, you can safely ignore this email."
-        ),
-        from_email=settings.DEFAULT_FROM_EMAIL,
-        recipient_list=[user.email],
-    )
+    try:
+        send_mail(
+            subject="Reset your Fena Tulabe password",
+            message=(
+                f"Hi {user.get_full_name() or user.username},\n\n"
+                f"Open this link to choose a new password:\n{link}\n\n"
+                f"It expires in {minutes} minutes. "
+                "If you didn't request a reset, you can safely ignore this email."
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[user.email],
+        )
+    except Exception:
+        # SMTP hiccups must not turn into a 500 or reveal that the account exists.
+        logger.exception("Password reset email failed for user %s", user.pk)
     return generic
 
 

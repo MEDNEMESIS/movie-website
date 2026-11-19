@@ -426,12 +426,23 @@ EMAIL_HOST_USER=you@your-domain.com
 EMAIL_HOST_PASSWORD=your-smtp-password
 DEFAULT_FROM_EMAIL=Fena Tulabe <no-reply@your-domain.com>
 PASSWORD_RESET_TIMEOUT=3600
+EMAIL_TIMEOUT=15
 ```
+
+If the SMTP server is unreachable or rejects the credentials, the request still returns
+`{"ok": true}` (so accounts can't be probed) but nothing is sent; the failure is logged as
+`Password reset email failed for user <pk>` with the SMTP error. Check the server log
+(`runserver` console, gunicorn/nginx log, or Vercel → Deployments → Functions → Logs).
 
 > **Local testing:** with the console backend, submit the forgot-password form and read the reset
 > link straight from the `runserver` console output. In production, point `EMAIL_*` at a real SMTP
 > provider — Django does not send mail without it. The reset link uses the request's host, so it
 > automatically carries your real domain behind nginx (no extra setting needed).
+>
+> **On Vercel the console backend is not usable** — the "email" only appears in the function logs.
+> Add `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`,
+> `EMAIL_HOST_PASSWORD` and `DEFAULT_FROM_EMAIL` as Vercel environment variables (same values as
+> `.env`) and redeploy, otherwise users never receive a reset link.
 
 #### Brevo quick start (recommended — 300 free emails/day)
 
@@ -677,6 +688,8 @@ SECURE_SSL_REDIRECT=True
 | `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | No | empty | SMTP credentials (use an app password, not your login) |
 | `DEFAULT_FROM_EMAIL` | No | `Fena Tulabe <no-reply@fenatulabe.demo>` | Sender address on outgoing mail |
 | `PASSWORD_RESET_TIMEOUT` | No | `3600` | Reset-link lifetime in seconds |
+| `SESSION_LIFETIME_DAYS` | No | `365` | How long a "Remember me" login lasts; without it the session ends when the browser closes |
+| `EMAIL_TIMEOUT` | No | `15` | Seconds to wait on SMTP before giving up (keeps serverless requests fast) |
 | `BUNNY_LIBRARY_ID` | Yes (admin uploads) | empty | Bunny dashboard → Stream → library → API |
 | `BUNNY_API_KEY` | Yes (admin uploads) | empty | Bunny Stream `AccessKey` for the same library |
 | `BUNNY_CDN_HOSTNAME` | No | empty | Pull-zone hostname; reserved for future direct MP4 URLs |
