@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}Contact | Fena Tulabe{% endblock %}
+{% block page %}contact{% endblock %}
+
+{% block content %}
+<div class="page">
+    <h1 class="page-title">Contact</h1>
+    <p class="page-sub">Questions about Fena Tulabe? Send a message.</p>
+    <div class="contact-grid">
+        <form id="contactForm">
+            <div id="contactMsg" class="form-success"></div>
+            <div class="form-row">
+                <label for="cname">Name</label>
+                <input id="cname" required>
+            </div>
+            <div class="form-row">
+                <label for="cemail">Email</label>
+                <input id="cemail" type="email" required>
+            </div>
+            <div class="form-row">
+                <label for="cmsg">Message</label>
+                <textarea id="cmsg" required></textarea>
+            </div>
+            <button class="btn" type="submit">Send</button>
+        </form>
+        <div class="info-box">
+            <h3>Fena Tulabe</h3>
+            <p class="muted" style="margin-top:12px">hello@fenatulabe.demo</p>
+            <p class="muted">Support hours: 9:00–18:00</p>
+            <p class="muted">Kampala, Uganda</p>
+        </div>
+    </div>
+</div>
+{% endblock %}

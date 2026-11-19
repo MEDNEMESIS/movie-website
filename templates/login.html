@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}Log in | Fena Tulabe{% endblock %}
+{% block page %}login{% endblock %}
+{% block body_class %}auth-body{% endblock %}
+{% block chrome_side %}{% endblock %}
+{% block chrome_footer %}{% endblock %}
+
+{% block content %}
+<div class="auth-wrap">
+    <div class="auth-card">
+        <h1>Log in</h1>
+        <p class="page-sub">Welcome back to Fena Tulabe where entertainment starts From.</p>
+        <div id="authMsg" class="form-error"></div>
+        <form id="loginForm">
+            <div class="form-row">
+                <label for="email">Email</label>
+                <input id="email" type="email" required placeholder="example@mail.com">
+            </div>
+            <div class="form-row">
+                <label for="password">Password</label>
+                <input id="password" type="password" required>
+            </div>
+            <button class="btn" type="submit" style="width:100%">Log in</button>
+            <div class="form-help">
+                <a href="forgot-password.html">Forgot password?</a>
+                <a href="signup.html">Create an account</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

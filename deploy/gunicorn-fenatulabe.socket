@@ -1,0 +1,13 @@
+# systemd socket for Gunicorn (creates /run/gunicorn/fenatulabe.sock)
+# Install to: /etc/systemd/system/gunicorn-fenatulabe.socket
+[Unit]
+Description=Gunicorn socket for Fena Tulabe
+
+[Socket]
+ListenStream=/run/gunicorn/fenatulabe.sock
+SocketUser=www-data
+SocketGroup=www-data
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

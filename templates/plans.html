@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block title %}Plans | Fena Tulabe{% endblock %}
+{% block page %}plans{% endblock %}
+
+{% block content %}
+<div class="page">
+    <h1 class="page-title">Plans</h1>
+    <p class="page-sub">Pay with mobile money or card through Pesapal. All prices are in US dollars.</p>
+    <div id="accessBanner"></div>
+    <div id="inviteOffer"></div>
+    <div id="plansMsg" class="form-error" style="display:none"></div>
+    <div class="plans" id="plansGrid">
+        <p class="muted">Loading plans…</p>
+    </div>
+</div>
+{% endblock %}

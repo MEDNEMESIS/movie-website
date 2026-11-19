@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block title %}Movies | Fena Tulabe{% endblock %}
+{% block page %}movies{% endblock %}
+
+{% block content %}
+<div class="page">
+    <h1 class="page-title" id="moviesTitle">Movies</h1>
+    <p class="page-sub" id="moviesSub">Browse the Fena Tulabe film catalog by genre.</p>
+    <div class="filters">
+        <button class="chip active" data-genre="all">All</button>
+        <button class="chip" data-genre="Action">Action</button>
+        <button class="chip" data-genre="Drama">Drama</button>
+        <button class="chip" data-genre="Sci-Fi">Sci-Fi</button>
+        <button class="chip" data-genre="Thriller">Thriller</button>
+        <button class="chip" data-genre="Romance">Romance</button>
+        <button class="chip" data-genre="Adventure">Adventure</button>
+    </div>
+    <div class="catalog-grid" id="catalog"></div>
+</div>
+{% endblock %}

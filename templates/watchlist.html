@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+
+{% block title %}Watchlist | Fena Tulabe{% endblock %}
+{% block page %}watchlist{% endblock %}
+
+{% block content %}
+<div class="page">
+    <h1 class="page-title">Watchlist</h1>
+    <p class="page-sub">Titles you saved on Fena Tulabe<span id="watchlistCount"></span>.</p>
+    <div class="empty-state" id="emptyWatchlist">
+        <i class="far fa-bookmark empty-state-icon"></i>
+        <h2>Your watchlist is empty</h2>
+        <p>Tap the bookmark on any title to save it for later.</p>
+        <div class="empty-actions">
+            <a class="btn" href="movies.html"><i class="fas fa-film"></i> Browse movies</a>
+            <a class="btn ghost" href="series.html"><i class="fas fa-tv"></i> Browse series</a>
+        </div>
+    </div>
+    <div class="catalog-grid" id="catalog"></div>
+</div>
+{% endblock %}

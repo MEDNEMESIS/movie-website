@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block title %}Sign up | Fena Tulabe{% endblock %}
+{% block page %}signup{% endblock %}
+{% block body_class %}auth-body{% endblock %}
+{% block chrome_side %}{% endblock %}
+{% block chrome_footer %}{% endblock %}
+
+{% block content %}
+<div class="auth-wrap">
+    <div class="auth-card">
+        <h1>Create your account</h1>
+        <p class="page-sub">Join Fena Tulabe to save titles and keep watching.</p>
+        <div id="authMsg" class="form-error"></div>
+        <form id="signupForm">
+            <div class="form-row">
+                <label for="name">Full name</label>
+                <input id="name" required placeholder="Your name">
+            </div>
+            <div class="form-row">
+                <label for="ref">Invite code <span class="muted">(optional)</span></label>
+                <input id="ref" autocomplete="off" placeholder="8-character code">
+                <p class="form-hint">Have a friend's code? You'll get 20% off your first month on the monthly plan.</p>
+            </div>
+            <div class="form-row">
+                <label for="email">Email</label>
+                <input id="email" type="email" required placeholder="you@email.com">
+            </div>
+            <div class="form-row">
+                <label for="password">Password</label>
+                <input id="password" type="password" required>
+            </div>
+            <div class="form-row">
+                <label for="confirm">Confirm password</label>
+                <input id="confirm" type="password" required>
+            </div>
+            <button class="btn" type="submit" style="width:100%">Sign up</button>
+            <div class="form-help">
+                <span></span>
+                <a href="login.html">Already have an account?</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

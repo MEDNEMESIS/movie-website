@@ -1,0 +1,587 @@
+import json
+import uuid
+
+from django.conf import settings
+from django.contrib.auth import authenticate, login, logout
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.models import User
+from django.contrib.auth.tokens import default_token_generator
+from django.contrib.sessions.models import Session
+from django.core.exceptions import ValidationError
+from django.core.mail import send_mail
+from django.core.validators import URLValidator
+from django.db.models import Count, Q
+from django.http import JsonResponse
+from django.utils import timezone
+from django.utils.encoding import force_bytes, force_str
+from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_http_methods
+
+from . import billing, bunny, pesapal
+from .models import (
+    Episode,
+    Movie,
+    Payment,
+    Plan,
+    Referral,
+    ReferralProfile,
+    UserDevice,
+    VJ,
+    WatchlistItem,
+)
+
+
+def _json_error(message, status=400):
+    return JsonResponse({"error": message}, status=status)
+
+
+def _paywall():
+    return JsonResponse(
+        {"error": "Your Fena Tulabe access has ended. Pick a plan to keep watching.", "paywall": True},
+        status=403,
+    )
+
+
+def _strip_stream(payload, request):
+    """Hide the player URL from anyone without active access; keep the catalogue browsable."""
+    if billing.has_access(request.user):
+        payload["locked"] = False
+    else:
+        payload["locked"] = True
+        payload["embed_url"] = None
+    return payload
+
+
+@login_required
+@require_GET
+def movie_list(request):
+    movies = Movie.objects.filter(is_published=True).select_related("vj").prefetch_related("cast")
+    tag = request.GET.get("tag")
+    kind = request.GET.get("type")
+    vj_slug = (request.GET.get("vj") or "").strip()
+    query = (request.GET.get("q") or "").strip().lower()
+    if kind in {Movie.Kind.MOVIE, Movie.Kind.SERIES}:
+        movies = movies.filter(kind=kind)
+    if vj_slug:
+        movies = movies.filter(vj__slug=vj_slug, vj__status=VJ.Status.APPROVED)
+    if tag == "new":
+        movies = movies.filter(tag_new=True)
+    elif tag == "popular":
+        movies = movies.filter(tag_popular=True)
+    elif tag == "trends":
+        movies = movies.filter(tag_trends=True)
+    payload = [_strip_stream(movie.to_api(), request) for movie in movies]
+    if query:
+        payload = [
+            item
+            for item in payload
+            if query in " ".join([item["title"], item["desc"], str(item["year"]), *item["genre"]]).lower()
+        ]
+    return JsonResponse(payload, safe=False)
+
+
+@require_GET
+def movie_detail(request, slug):
+    if not billing.has_access(request.user):
+        return _paywall()
+    try:
+        movie = Movie.objects.select_related("vj").prefetch_related("cast").get(slug=slug, is_published=True)
+    except Movie.DoesNotExist:
+        return _json_error("Title not found.", 404)
+    if movie.bunny_video_id and not movie.stream_ready:
+        try:
+            bunny.refresh_movie(movie)
+            movie.refresh_from_db()
+        except bunny.BunnyError:
+            pass
+    payload = movie.to_api()
+    if movie.kind == Movie.Kind.SERIES:
+        payload["episodes"] = [episode.to_api() for episode in movie.episodes.all()]
+    return JsonResponse(payload)
+
+
+@require_GET
+def episode_detail(request, pk):
+    if not billing.has_access(request.user):
+        return _paywall()
+    try:
+        episode = Episode.objects.get(pk=pk, series__is_published=True)
+    except Episode.DoesNotExist:
+        return _json_error("Episode not found.", 404)
+    if episode.bunny_video_id and not episode.stream_ready:
+        try:
+            bunny.refresh_movie(episode)
+            episode.refresh_from_db()
+        except bunny.BunnyError:
+            pass
+    payload = episode.to_api()
+    payload["series"] = {"id": episode.series.slug, "title": episode.series.title}
+    return JsonResponse(payload)
+
+
+@require_GET
+def vj_list(request):
+    vjs = VJ.objects.filter(status=VJ.Status.APPROVED).annotate(
+        movie_count=Count("movies", filter=Q(movies__is_published=True))
+    )
+    query = (request.GET.get("q") or "").strip().lower()
+    payload = [vj.to_api(movie_count=vj.movie_count) for vj in vjs]
+    if query:
+        payload = [
+            item
+            for item in payload
+            if query
+            in " ".join([item["name"], item["bio"], item["location"], *item["languages"]]).lower()
+        ]
+    return JsonResponse(payload, safe=False)
+
+
+@require_GET
+def vj_detail(request, slug):
+    try:
+        vj = VJ.objects.get(slug=slug, status=VJ.Status.APPROVED)
+    except VJ.DoesNotExist:
+        return _json_error("VJ not found.", 404)
+    movies = list(vj.movies.filter(is_published=True).select_related("vj").prefetch_related("cast"))
+    payload = vj.to_api(movie_count=len(movies))
+    payload["movies"] = [_strip_stream(movie.to_api(), request) for movie in movies]
+    return JsonResponse(payload)
+
+
+@login_required
+@require_GET
+def vj_me(request):
+    vj = getattr(request.user, "vj_profile", None)
+    return JsonResponse({"vj": vj.to_api() if vj else None})
+
+
+@login_required
+@require_http_methods(["POST"])
+def vj_apply(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    name = (data.get("name") or "").strip()
+    if len(name) < 2 or len(name) > 120:
+        return _json_error("Enter the name viewers should see (2-120 characters).")
+    location = (data.get("location") or "").strip()[:120]
+    bio = (data.get("bio") or "").strip()[:2000]
+    photo = (data.get("photo") or "").strip()
+    if photo:
+        if len(photo) > 200:
+            return _json_error("Photo URL is too long.")
+        try:
+            URLValidator(schemes=["http", "https"])(photo)
+        except ValidationError:
+            return _json_error("Photo must be a full http(s) URL.")
+
+    languages = data.get("languages") or []
+    if isinstance(languages, str):
+        languages = languages.split(",")
+    if not isinstance(languages, list):
+        return _json_error("Languages must be a list or comma-separated text.")
+    languages = [item.strip()[:40] for item in languages if isinstance(item, str) and item.strip()][:8]
+    if not languages:
+        return _json_error("Add at least one language you work in.")
+
+    vj = getattr(request.user, "vj_profile", None)
+    if vj and vj.status == VJ.Status.APPROVED:
+        return _json_error("Your VJ profile is already live. Contact support to change these details.", 409)
+    created = vj is None
+    if created:
+        vj = VJ(user=request.user)
+    vj.name = name
+    vj.bio = bio
+    vj.location = location
+    vj.languages = languages
+    vj.photo = photo
+    vj.status = VJ.Status.PENDING
+    vj.save()
+    return JsonResponse({"ok": True, "vj": vj.to_api()}, status=201 if created else 200)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def bunny_webhook(request):
+    secret = settings.BUNNY_WEBHOOK_SECRET
+    if secret:
+        provided = request.headers.get("Authorization") or request.GET.get("secret") or ""
+        if provided != secret and provided != f"Bearer {secret}":
+            return _json_error("Unauthorized webhook.", 401)
+    try:
+        payload = json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return _json_error("Invalid JSON.")
+    video_id = payload.get("VideoGuid") or payload.get("guid") or payload.get("VideoId")
+    if not video_id:
+        return _json_error("Missing video id.")
+    try:
+        movie = Movie.objects.get(bunny_video_id=video_id)
+    except Movie.DoesNotExist:
+        return JsonResponse({"ok": True, "ignored": True})
+    try:
+        bunny.refresh_movie(movie)
+    except bunny.BunnyError:
+        bunny.apply_bunny_status(
+            movie,
+            {
+                "guid": video_id,
+                "status": payload.get("Status") if payload.get("Status") is not None else payload.get("status"),
+                "encodeProgress": payload.get("EncodeProgress") or payload.get("encodeProgress") or 0,
+            },
+        )
+    return JsonResponse({"ok": True})
+
+
+def _json_body(request):
+    try:
+        return json.loads(request.body.decode("utf-8") or "{}")
+    except json.JSONDecodeError:
+        return None
+
+
+def _me(user):
+    if not user.is_authenticated:
+        return None
+    return {
+        "name": user.get_full_name() or user.username,
+        "email": user.email,
+        "access": billing.access_payload(user),
+        "invite_offer": Referral.invite_offer(user),
+    }
+
+
+@never_cache
+@login_required
+@require_GET
+def me(request):
+    return JsonResponse({"user": _me(request.user)})
+
+
+@require_http_methods(["POST"])
+def signup(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    name = (data.get("name") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    if not name or not email:
+        return _json_error("Name and email are required.")
+    if len(password) < 6:
+        return _json_error("Password must be at least 6 characters.")
+    if User.objects.filter(email=email).exists():
+        return _json_error("That email already has a Fena Tulabe account.")
+    invite_code = (data.get("ref") or "").strip().upper()
+    referral_profile = None
+    if invite_code:
+        referral_profile = ReferralProfile.objects.filter(code=invite_code).first()
+        if referral_profile is None:
+            return _json_error("That invite code isn't valid.")
+        if ReferralProfile.invites_remaining(referral_profile.user) <= 0:
+            return _json_error(
+                "This invite has reached its 20-friend limit. "
+                "You can still create an account without an invite code."
+            )
+    user = User.objects.create_user(username=email, email=email, password=password, first_name=name)
+    if referral_profile is not None:
+        Referral.objects.create(inviter=referral_profile.user, invitee=user)
+    billing.start_trial(user)
+    login(request, user)
+    return JsonResponse(_me(user), status=201)
+
+
+@require_http_methods(["POST"])
+def login_view(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    email = (data.get("email") or "").strip().lower()
+    user = authenticate(request, username=email, password=data.get("password") or "")
+    if user is None:
+        return _json_error("No matching Fena Tulabe account. Check your details or sign up.", 401)
+    login(request, user)
+    return JsonResponse(_me(user))
+
+
+@require_http_methods(["POST"])
+def logout_view(request):
+    session_key = request.session.session_key
+    if session_key:
+        UserDevice.objects.filter(session_key=session_key).delete()
+    logout(request)
+    return JsonResponse({"ok": True})
+
+
+@never_cache
+@login_required
+@require_GET
+def device_list(request):
+    now = timezone.now()
+    valid = list(Session.objects.filter(expire_date__gt=now).values_list("session_key", flat=True))
+    request.user.devices.exclude(session_key__in=valid).delete()
+    devices = request.user.devices.filter(session_key__in=valid)
+    return JsonResponse(
+        [device.to_api(request.session.session_key) for device in devices], safe=False
+    )
+
+
+@login_required
+@require_http_methods(["POST"])
+def device_revoke(request, pk):
+    try:
+        device = request.user.devices.get(pk=pk)
+    except UserDevice.DoesNotExist:
+        return _json_error("Device not found.", 404)
+    if device.session_key == request.session.session_key:
+        return _json_error("Use log out to end this session.", 400)
+    Session.objects.filter(session_key=device.session_key).delete()
+    device.delete()
+    return JsonResponse({"ok": True})
+
+
+@never_cache
+@login_required
+@require_GET
+def referral_me(request):
+    profile = ReferralProfile.for_user(request.user)
+    payload = profile.to_api()
+    payload["signup_url"] = request.build_absolute_uri("/signup.html") + f"?ref={profile.code}"
+    return JsonResponse(payload)
+
+
+@require_http_methods(["POST"])
+def password_reset_request(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    email = (data.get("email") or "").strip().lower()
+    if not email:
+        return _json_error("Email is required.")
+    # Always answer identically so this endpoint can't be used to enumerate accounts.
+    generic = JsonResponse({"ok": True})
+    try:
+        user = User.objects.get(email=email)
+    except User.DoesNotExist:
+        return generic
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = default_token_generator.make_token(user)
+    base = request.build_absolute_uri("/").rstrip("/")
+    link = f"{base}/reset-password.html?uid={uid}&token={token}"
+    minutes = max(1, settings.PASSWORD_RESET_TIMEOUT // 60)
+    send_mail(
+        subject="Reset your Fena Tulabe password",
+        message=(
+            f"Hi {user.get_full_name() or user.username},\n\n"
+            f"Open this link to choose a new password:\n{link}\n\n"
+            f"It expires in {minutes} minutes. "
+            "If you didn't request a reset, you can safely ignore this email."
+        ),
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[user.email],
+    )
+    return generic
+
+
+@require_http_methods(["POST"])
+def password_reset_confirm(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    uid = (data.get("uid") or "").strip()
+    token = (data.get("token") or "").strip()
+    password = data.get("password") or ""
+    if len(password) < 6:
+        return _json_error("Password must be at least 6 characters.")
+    try:
+        user = User.objects.get(pk=force_str(urlsafe_base64_decode(uid)))
+    except (User.DoesNotExist, ValueError, TypeError, UnicodeDecodeError):
+        return _json_error("This reset link is invalid.", 400)
+    if not default_token_generator.check_token(user, token):
+        return _json_error("This reset link is invalid or has expired.", 400)
+    user.set_password(password)
+    user.save(update_fields=["password"])
+    return JsonResponse({"ok": True})
+
+
+@never_cache
+@login_required
+@require_GET
+def watchlist_list(request):
+    items = request.user.watchlist_items.select_related("movie").prefetch_related("movie__cast").filter(movie__is_published=True)
+    return JsonResponse([_strip_stream(item.movie.to_api(), request) for item in items], safe=False)
+
+
+@login_required
+@require_http_methods(["POST"])
+def watchlist_add(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    try:
+        movie = Movie.objects.get(slug=data.get("id"), is_published=True)
+    except Movie.DoesNotExist:
+        return _json_error("Title not found.", 404)
+    _, created = WatchlistItem.objects.get_or_create(user=request.user, movie=movie)
+    return JsonResponse({"ok": True, "added": created}, status=201 if created else 200)
+
+
+@login_required
+@require_http_methods(["DELETE"])
+def watchlist_remove(request, slug):
+    deleted, _ = WatchlistItem.objects.filter(user=request.user, movie__slug=slug).delete()
+    if not deleted:
+        return _json_error("That title is not in your watchlist.", 404)
+    return JsonResponse({"ok": True})
+
+
+@login_required
+@require_http_methods(["POST"])
+def profile_update(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    name = (data.get("name") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    if not name or not email:
+        return _json_error("Name and email are required.")
+    if User.objects.filter(email=email).exclude(pk=request.user.pk).exists():
+        return _json_error("That email already has a Fena Tulabe account.")
+    user = request.user
+    user.first_name = name
+    user.email = email
+    user.username = email
+    user.save(update_fields=["first_name", "email", "username"])
+    return JsonResponse(_me(user))
+
+
+def _payment_payload(payment):
+    return {
+        "reference": payment.merchant_reference,
+        "order_tracking_id": payment.order_tracking_id,
+        "plan": payment.plan.code,
+        "plan_name": payment.plan.name,
+        "amount": float(payment.amount),
+        "discount": float(payment.discount_amount),
+        "currency": payment.currency,
+        "status": payment.status,
+        "created_at": payment.created_at.isoformat(),
+    }
+
+
+def _find_payment(params, user=None):
+    """Pesapal names its query params OrderTrackingId/MerchantReference; our own pages use snake_case."""
+    tracking = (params.get("order_tracking_id") or params.get("OrderTrackingId") or "").strip()
+    reference = (params.get("merchant_reference") or params.get("MerchantReference") or "").strip()
+    payments = Payment.objects.select_related("plan", "subscription")
+    if user is not None:
+        payments = payments.filter(user=user)
+    if tracking:
+        return payments.filter(order_tracking_id=tracking).first()
+    if reference:
+        return payments.filter(merchant_reference=reference).first()
+    return None
+
+
+@require_GET
+def billing_plans(request):
+    plans = Plan.objects.filter(is_active=True)
+    return JsonResponse([plan.to_api() for plan in plans], safe=False)
+
+
+@never_cache
+@login_required
+@require_GET
+def billing_me(request):
+    payments = request.user.payments.select_related("plan")[:20]
+    return JsonResponse(
+        {
+            "access": billing.access_payload(request.user),
+            "trial_days": settings.TRIAL_DAYS,
+            "payments": [_payment_payload(payment) for payment in payments],
+        }
+    )
+
+
+@login_required
+@require_http_methods(["POST"])
+def billing_checkout(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    try:
+        plan = Plan.objects.get(code=(data.get("plan") or "").strip(), is_active=True)
+    except Plan.DoesNotExist:
+        return _json_error("Choose one of the listed plans.", 404)
+    user = request.user
+    if not user.email:
+        return _json_error("Add an email address to your account before paying.")
+    discount = Referral.discount_for(user, plan)
+    payment = Payment.objects.create(
+        user=user,
+        plan=plan,
+        amount=plan.price_usd - discount,
+        discount_amount=discount,
+        merchant_reference=uuid.uuid4().hex,
+    )
+    base = request.build_absolute_uri("/").rstrip("/")
+    try:
+        order = pesapal.submit_order(
+            payment,
+            user,
+            callback_url=f"{base}/payment-return.html",
+            cancellation_url=f"{base}/plans.html",
+        )
+    except pesapal.PesapalError as exc:
+        payment.status = Payment.Status.FAILED
+        payment.raw = {"error": str(exc)}
+        payment.save(update_fields=["status", "raw", "updated_at"])
+        return _json_error(f"Could not start the payment: {exc}", 502)
+    payment.order_tracking_id = order["order_tracking_id"]
+    payment.raw = order
+    payment.save(update_fields=["order_tracking_id", "raw", "updated_at"])
+    return JsonResponse(
+        {
+            "redirect_url": order["redirect_url"],
+            "order_tracking_id": order["order_tracking_id"],
+            "reference": payment.merchant_reference,
+        }
+    )
+
+
+@login_required
+@require_GET
+def billing_verify(request):
+    """Called by payment-return.html after Pesapal redirects the payer back to us."""
+    payment = _find_payment(request.GET, user=request.user)
+    if payment is None:
+        return _json_error("We could not find that payment.", 404)
+    if not payment.order_tracking_id:
+        return _json_error("That payment was never submitted to Pesapal.", 400)
+    try:
+        payload = pesapal.transaction_status(payment.order_tracking_id)
+    except pesapal.PesapalError as exc:
+        return _json_error(f"Could not confirm the payment yet: {exc}", 502)
+    billing.apply_status(payment, payload)
+    return JsonResponse(
+        {"payment": _payment_payload(payment), "access": billing.access_payload(request.user)}
+    )
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+def billing_ipn(request):
+    """Pesapal's instant payment notification. Never trusted on its own — we re-check their API."""
+    payment = _find_payment(request.GET)
+    if payment is None or not payment.order_tracking_id:
+        # Nothing to act on; 200 stops Pesapal retrying a reference we do not know.
+        return JsonResponse({"ok": True, "ignored": True})
+    try:
+        payload = pesapal.transaction_status(payment.order_tracking_id)
+    except pesapal.PesapalError:
+        # Non-200 makes Pesapal retry, which is what we want for a transient failure.
+        return JsonResponse({"ok": False}, status=502)
+    billing.apply_status(payment, payload)
+    return JsonResponse({"ok": True, "status": payment.status})

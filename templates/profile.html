@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block title %}Profile | Fena Tulabe{% endblock %}
+{% block page %}profile{% endblock %}
+
+{% block content %}
+<div class="page">
+    <h1 class="page-title">My profile</h1>
+    <p class="page-sub">Manage your account, payments, signed-in devices, and invites.</p>
+    <div id="accessBanner"></div>
+
+    <div class="profile-layout">
+        <section class="profile-panel">
+            <h2>Account details</h2>
+            <div id="profileMsg" class="form-success"></div>
+            <form id="profileForm">
+                <div class="form-row">
+                    <label for="profileName">Name</label>
+                    <input id="profileName" required>
+                </div>
+                <div class="form-row">
+                    <label for="profileEmail">Email</label>
+                    <input id="profileEmail" type="email" required>
+                </div>
+                <button class="btn" type="submit">Save changes</button>
+            </form>
+        </section>
+
+        <section class="profile-panel">
+            <h2>Invite friends</h2>
+            <div id="referralPanel">
+                <p class="muted">Loading your invite code…</p>
+            </div>
+        </section>
+    </div>
+
+    <div class="profile-layout">
+        <section class="profile-panel">
+            <h2>Payment history</h2>
+            <div id="paymentHistory">
+                <p class="muted">Loading payments…</p>
+            </div>
+        </section>
+
+        <section class="profile-panel">
+            <h2>Signed-in devices</h2>
+            <div id="deviceList">
+                <p class="muted">Loading devices…</p>
+            </div>
+        </section>
+    </div>
+</div>
+{% endblock %}

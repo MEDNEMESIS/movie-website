@@ -1,0 +1,983 @@
+import json
+from decimal import Decimal
+from unittest import mock
+
+from django.contrib import admin
+from django.contrib.auth.models import User
+from django.contrib.messages.storage.fallback import FallbackStorage
+from django.contrib.sessions.backends.db import SessionStore
+from django.core.cache import cache
+from django.test import Client, RequestFactory, TestCase, override_settings
+from django.utils import timezone
+
+from catalog import billing, pesapal
+from catalog.models import CastMember, Movie, Payment, Plan, Referral, ReferralProfile, Subscription, UserDevice, VJ
+
+# Sandbox credentials so the client code takes its happy path; HTTP is always mocked.
+SANDBOX = dict(
+    PESAPAL_ENV="sandbox",
+    PESAPAL_CONSUMER_KEY="ck_test",
+    PESAPAL_CONSUMER_SECRET="cs_test",
+    PESAPAL_IPN_ID="ipn_test",
+)
+
+
+class FakeResponse:
+    """Minimal stand-in for requests.Response."""
+
+    def __init__(self, status_code=200, payload=None, text=None):
+        self.status_code = status_code
+        self._payload = {} if payload is None else payload
+        self.text = text if text is not None else json.dumps(self._payload)
+
+    def json(self):
+        return self._payload
+
+
+def make_plan(code="monthly", name="Monthly", days=30, price="5.00", active=True, cycle="monthly"):
+    return Plan.objects.create(
+        name=name, code=code, cycle=cycle, duration_days=days,
+        price_usd=Decimal(price), is_active=active,
+    )
+
+
+def make_user(email="buyer@example.com", password="pw123456", **kwargs):
+    return User.objects.create_user(username=email, email=email, password=password, **kwargs)
+
+
+def post_json(client, url, body):
+    return client.post(url, data=json.dumps(body), content_type="application/json")
+
+
+# --------------------------------------------------------------------------- #
+# Pesapal HTTP client
+# --------------------------------------------------------------------------- #
+@override_settings(**SANDBOX)
+class PesapalClientTests(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    def _post_router(self, submit=None, register=None, token="tok-abc"):
+        def _post(url, json=None, headers=None, timeout=None, **kwargs):
+            if url.endswith("/Auth/RequestToken"):
+                return FakeResponse(200, {"token": token})
+            if url.endswith("/Transactions/SubmitOrderRequest"):
+                return submit
+            if url.endswith("/URLSetup/RegisterIPN"):
+                return register
+            return FakeResponse(404, {})
+        return _post
+
+    def test_auth_headers_fetches_and_caches_token(self):
+        with mock.patch("catalog.pesapal.requests.post") as post:
+            post.side_effect = self._post_router()
+            headers = pesapal._auth_headers()
+            self.assertEqual(headers["Authorization"], "Bearer tok-abc")
+            self.assertEqual(post.call_count, 1)
+            # Second call is served from cache — no new HTTP request.
+            pesapal._auth_headers()
+            self.assertEqual(post.call_count, 1)
+
+    def test_auth_headers_missing_keys_raises(self):
+        with override_settings(PESAPAL_CONSUMER_KEY="", PESAPAL_CONSUMER_SECRET=""):
+            with self.assertRaises(pesapal.PesapalError):
+                pesapal._auth_headers()
+
+    def test_auth_headers_http_error_raises(self):
+        with mock.patch("catalog.pesapal.requests.post") as post:
+            post.return_value = FakeResponse(401, {"error": "bad creds"}, text="bad creds")
+            with self.assertRaises(pesapal.PesapalError) as ctx:
+                pesapal._auth_headers()
+        self.assertIn("401", str(ctx.exception))
+
+    def test_auth_headers_no_token_raises(self):
+        with mock.patch("catalog.pesapal.requests.post") as post:
+            post.return_value = FakeResponse(200, {})
+            with self.assertRaises(pesapal.PesapalError):
+                pesapal._auth_headers()
+
+    def test_submit_order_returns_redirect_and_sends_payload(self):
+        user = make_user(first_name="Ada", last_name="Lovelace")
+        plan = make_plan()
+        payment = Payment.objects.create(
+            user=user, plan=plan, amount=plan.price_usd, merchant_reference="mref-1"
+        )
+        submit = FakeResponse(200, {"redirect_url": "https://pay/redirect", "order_tracking_id": "otid-1"})
+        with mock.patch("catalog.pesapal.requests.post") as post:
+            post.side_effect = self._post_router(submit=submit)
+            data = pesapal.submit_order(payment, user, "https://site/return", "https://site/cancel")
+
+        self.assertEqual(data["redirect_url"], "https://pay/redirect")
+        self.assertEqual(data["order_tracking_id"], "otid-1")
+        # The SubmitOrderRequest call is the second post (after RequestToken).
+        sent = post.call_args_list[-1].kwargs["json"]
+        self.assertEqual(sent["merchant_reference"], "mref-1")
+        self.assertEqual(sent["amount"], 5.0)
+        self.assertEqual(sent["currency"], "USD")
+        self.assertEqual(sent["notification_id"], "ipn_test")
+        self.assertEqual(sent["email"], "buyer@example.com")
+        self.assertEqual(sent["callback_url"], "https://site/return")
+
+    def test_submit_order_missing_ipn_id_raises(self):
+        user = make_user()
+        payment = Payment.objects.create(user=user, plan=make_plan(), amount=Decimal("5.00"), merchant_reference="m")
+        with override_settings(PESAPAL_IPN_ID=""):
+            with self.assertRaises(pesapal.PesapalError):
+                pesapal.submit_order(payment, user, "https://site/return", "https://site/cancel")
+
+    def test_submit_order_rejected_raises(self):
+        user = make_user()
+        payment = Payment.objects.create(user=user, plan=make_plan(), amount=Decimal("5.00"), merchant_reference="m")
+        rejected = FakeResponse(200, {"error": {"message": "invalid currency"}})
+        with mock.patch("catalog.pesapal.requests.post") as post:
+            post.side_effect = self._post_router(submit=rejected)
+            with self.assertRaises(pesapal.PesapalError):
+                pesapal.submit_order(payment, user, "https://site/return", "https://site/cancel")
+
+    def test_transaction_status_returns_json(self):
+        with mock.patch("catalog.pesapal.requests.post") as post, \
+                mock.patch("catalog.pesapal.requests.get") as get:
+            post.side_effect = self._post_router()
+            get.return_value = FakeResponse(200, {"payment_status_code": 1})
+            data = pesapal.transaction_status("otid-1")
+        self.assertEqual(data["payment_status_code"], 1)
+        self.assertEqual(get.call_args.kwargs["params"], {"orderTrackingId": "otid-1"})
+
+    def test_transaction_status_http_error_raises(self):
+        with mock.patch("catalog.pesapal.requests.post") as post, \
+                mock.patch("catalog.pesapal.requests.get") as get:
+            post.side_effect = self._post_router()
+            get.return_value = FakeResponse(500, {}, text="boom")
+            with self.assertRaises(pesapal.PesapalError):
+                pesapal.transaction_status("otid-1")
+
+    def test_register_ipn_returns_payload(self):
+        with mock.patch("catalog.pesapal.requests.post") as post:
+            post.side_effect = self._post_router(register=FakeResponse(200, {"ipn_id": "ipn-new"}))
+            data = pesapal.register_ipn("https://site/api/billing/ipn/")
+        self.assertEqual(data["ipn_id"], "ipn-new")
+
+    def test_register_ipn_missing_id_raises(self):
+        with mock.patch("catalog.pesapal.requests.post") as post:
+            post.side_effect = self._post_router(register=FakeResponse(200, {}))
+            with self.assertRaises(pesapal.PesapalError):
+                pesapal.register_ipn("https://site/api/billing/ipn/")
+
+
+# --------------------------------------------------------------------------- #
+# Billing domain logic
+# --------------------------------------------------------------------------- #
+class TrialTests(TestCase):
+    @override_settings(TRIAL_DAYS=7)
+    def test_start_trial_creates_active_window(self):
+        sub = billing.start_trial(make_user())
+        self.assertIsNotNone(sub)
+        self.assertEqual(sub.status, Subscription.Status.TRIALING)
+        self.assertTrue(billing.has_access(sub.user))
+        self.assertAlmostEqual(sub.expires_at.date(), (timezone.now() + timezone.timedelta(days=7)).date())
+
+    @override_settings(TRIAL_DAYS=7)
+    def test_start_trial_only_once_per_account(self):
+        user = make_user()
+        billing.start_trial(user)
+        self.assertIsNone(billing.start_trial(user))
+        self.assertEqual(user.subscriptions.count(), 1)
+
+    @override_settings(TRIAL_DAYS=0)
+    def test_trial_disabled_when_zero_days(self):
+        self.assertIsNone(billing.start_trial(make_user()))
+
+    @override_settings(TRIAL_DAYS=7)
+    def test_trial_not_regranted_after_expiry(self):
+        user = make_user()
+        Subscription.objects.create(
+            user=user, status=Subscription.Status.EXPIRED,
+            started_at=timezone.now() - timezone.timedelta(days=10),
+            expires_at=timezone.now() - timezone.timedelta(days=3),
+        )
+        self.assertIsNone(billing.start_trial(user))
+
+
+class AccessTests(TestCase):
+    def test_anonymous_has_no_access(self):
+        from django.contrib.auth.models import AnonymousUser
+        self.assertIsNone(billing.current_subscription(AnonymousUser()))
+        self.assertFalse(billing.has_access(AnonymousUser()))
+
+    def test_expired_subscription_grants_no_access(self):
+        user = make_user()
+        Subscription.objects.create(
+            user=user, status=Subscription.Status.EXPIRED,
+            started_at=timezone.now() - timezone.timedelta(days=5),
+            expires_at=timezone.now() - timezone.timedelta(seconds=1),
+        )
+        self.assertFalse(billing.has_access(user))
+
+    def test_access_payload_reports_plan_and_days_left(self):
+        user = make_user()
+        plan = make_plan(name="Yearly")
+        Subscription.objects.create(
+            user=user, plan=plan, status=Subscription.Status.ACTIVE,
+            started_at=timezone.now(), expires_at=timezone.now() + timezone.timedelta(days=30),
+        )
+        payload = billing.access_payload(user)
+        self.assertTrue(payload["access"])
+        self.assertEqual(payload["plan"], "Yearly")
+        self.assertEqual(payload["days_left"], 30)
+
+    def test_access_payload_none_when_no_subscription(self):
+        payload = billing.access_payload(make_user())
+        self.assertFalse(payload["access"])
+        self.assertEqual(payload["status"], "none")
+        self.assertEqual(payload["days_left"], 0)
+
+
+class ApplyStatusTests(TestCase):
+    def setUp(self):
+        self.user = make_user()
+        self.plan = make_plan()
+        self.payment = Payment.objects.create(
+            user=self.user, plan=self.plan, amount=Decimal("5.00"),
+            merchant_reference="m", order_tracking_id="otid",
+        )
+
+    def test_complete_grants_access(self):
+        billing.apply_status(self.payment, {"payment_status_code": 1})
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, Payment.Status.COMPLETE)
+        self.assertIsNotNone(self.payment.subscription)
+        self.assertTrue(billing.has_access(self.user))
+
+    def test_code_zero_is_failed(self):
+        billing.apply_status(self.payment, {"payment_status_code": 0})
+        self.assertEqual(self.payment.status, Payment.Status.FAILED)
+        self.assertFalse(billing.has_access(self.user))
+
+    def test_code_three_is_reversed(self):
+        billing.apply_status(self.payment, {"payment_status_code": 3})
+        self.assertEqual(self.payment.status, Payment.Status.REVERSED)
+
+    def test_processing_code_stays_pending(self):
+        billing.apply_status(self.payment, {"payment_status_code": 200})
+        self.assertEqual(self.payment.status, Payment.Status.PENDING)
+        self.assertFalse(billing.has_access(self.user))
+
+    def test_missing_code_is_noop(self):
+        billing.apply_status(self.payment, {"something": "else"})
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, Payment.Status.PENDING)
+
+
+class GrantAccessTests(TestCase):
+    def setUp(self):
+        self.user = make_user()
+        self.plan = make_plan(days=30)
+
+    def _complete_payment(self, ref):
+        return Payment.objects.create(
+            user=self.user, plan=self.plan, amount=Decimal("5.00"),
+            merchant_reference=ref, status=Payment.Status.COMPLETE,
+        )
+
+    def test_creates_subscription_from_now(self):
+        sub = self._complete_payment("a").grant_access()
+        self.assertIsNotNone(sub)
+        self.assertEqual(sub.status, Subscription.Status.ACTIVE)
+        self.assertAlmostEqual(sub.expires_at.date(), (timezone.now() + timezone.timedelta(days=30)).date())
+
+    def test_renewal_stacks_on_future_expiry(self):
+        Subscription.objects.create(
+            user=self.user, plan=self.plan, status=Subscription.Status.ACTIVE,
+            started_at=timezone.now(), expires_at=timezone.now() + timezone.timedelta(days=10),
+        )
+        sub = self._complete_payment("b").grant_access()
+        # Starts where the old term ends, so ~40 days out — no days are lost.
+        self.assertAlmostEqual(sub.expires_at.date(), (timezone.now() + timezone.timedelta(days=40)).date())
+
+    def test_idempotent(self):
+        payment = self._complete_payment("c")
+        first = payment.grant_access()
+        second = payment.grant_access()
+        self.assertEqual(first.pk, second.pk)
+        self.assertEqual(self.user.subscriptions.count(), 1)
+
+    def test_non_complete_payment_grants_nothing(self):
+        payment = Payment.objects.create(
+            user=self.user, plan=self.plan, amount=Decimal("5.00"),
+            merchant_reference="d", status=Payment.Status.PENDING,
+        )
+        self.assertIsNone(payment.grant_access())
+        self.assertEqual(self.user.subscriptions.count(), 0)
+
+
+# --------------------------------------------------------------------------- #
+# Billing views (Pesapal HTTP mocked at the client-function boundary)
+# --------------------------------------------------------------------------- #
+class CheckoutViewTests(TestCase):
+    def setUp(self):
+        self.plan = make_plan()
+        self.user = make_user(first_name="Ada")
+        self.client.force_login(self.user)
+        self.url = "/api/billing/checkout/"
+
+    def test_requires_login(self):
+        self.client.logout()
+        resp = post_json(self.client, self.url, {"plan": "monthly"})
+        self.assertEqual(resp.status_code, 302)
+
+    def test_success_returns_redirect_and_records_tracking_id(self):
+        order = {"redirect_url": "https://pay/redirect", "order_tracking_id": "otid-9"}
+        with mock.patch("catalog.pesapal.submit_order", return_value=order) as submit:
+            resp = post_json(self.client, self.url, {"plan": "monthly"})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["redirect_url"], "https://pay/redirect")
+        payment = Payment.objects.get(user=self.user)
+        self.assertEqual(payment.order_tracking_id, "otid-9")
+        self.assertEqual(payment.status, Payment.Status.PENDING)
+        self.assertEqual(payment.amount, Decimal("5.00"))
+        self.assertEqual(payment.discount_amount, Decimal("0.00"))
+        # callback/cancellation URLs are absolute and point at our pages
+        _, kwargs = submit.call_args
+        self.assertTrue(kwargs["callback_url"].endswith("/payment-return.html"))
+        self.assertTrue(kwargs["cancellation_url"].endswith("/plans.html"))
+
+    def test_unknown_plan_404(self):
+        resp = post_json(self.client, self.url, {"plan": "nope"})
+        self.assertEqual(resp.status_code, 404)
+
+    def test_pesapal_error_marks_payment_failed(self):
+        with mock.patch("catalog.pesapal.submit_order", side_effect=pesapal.PesapalError("gateway down")):
+            resp = post_json(self.client, self.url, {"plan": "monthly"})
+        self.assertEqual(resp.status_code, 502)
+        payment = Payment.objects.get(user=self.user)
+        self.assertEqual(payment.status, Payment.Status.FAILED)
+        self.assertIn("gateway down", payment.raw["error"])
+
+    def test_account_without_email_is_rejected(self):
+        no_email = User.objects.create_user(username="noemail", email="", password="pw123456")
+        self.client.force_login(no_email)
+        resp = post_json(self.client, self.url, {"plan": "monthly"})
+        self.assertEqual(resp.status_code, 400)
+
+    def _refer(self):
+        return Referral.objects.create(inviter=make_user(email="inviter@example.com"), invitee=self.user)
+
+    def _checkout(self, plan="monthly"):
+        order = {"redirect_url": "https://pay/redirect", "order_tracking_id": "otid-discount"}
+        with mock.patch("catalog.pesapal.submit_order", return_value=order):
+            return post_json(self.client, self.url, {"plan": plan})
+
+    def test_referred_invitee_gets_20_percent_off_first_monthly_payment(self):
+        self._refer()
+        self.assertEqual(self._checkout().status_code, 200)
+        payment = Payment.objects.get(user=self.user)
+        self.assertEqual(payment.amount, Decimal("4.00"))
+        self.assertEqual(payment.discount_amount, Decimal("1.00"))
+
+    def test_discount_is_not_repeated_after_first_payment(self):
+        self._refer()
+        Payment.objects.create(
+            user=self.user, plan=self.plan, amount=Decimal("4.00"),
+            discount_amount=Decimal("1.00"), merchant_reference="first",
+            status=Payment.Status.COMPLETE,
+        )
+        self.assertEqual(self._checkout().status_code, 200)
+        payment = Payment.objects.exclude(merchant_reference="first").get(user=self.user)
+        self.assertEqual(payment.amount, Decimal("5.00"))
+        self.assertEqual(payment.discount_amount, Decimal("0.00"))
+
+    def test_discount_does_not_apply_to_other_cycles(self):
+        make_plan(code="weekly", name="Weekly", days=7, price="1.99", cycle="weekly")
+        self._refer()
+        self.assertEqual(self._checkout(plan="weekly").status_code, 200)
+        payment = Payment.objects.get(user=self.user)
+        self.assertEqual(payment.amount, Decimal("1.99"))
+        self.assertEqual(payment.discount_amount, Decimal("0.00"))
+
+
+class VerifyViewTests(TestCase):
+    def setUp(self):
+        self.plan = make_plan()
+        self.user = make_user()
+        self.payment = Payment.objects.create(
+            user=self.user, plan=self.plan, amount=Decimal("5.00"),
+            merchant_reference="mref", order_tracking_id="otid",
+        )
+        self.client.force_login(self.user)
+        self.url = "/api/billing/verify/"
+
+    def test_verify_completes_and_grants_access(self):
+        with mock.patch("catalog.pesapal.transaction_status", return_value={"payment_status_code": 1}):
+            resp = self.client.get(self.url, {"OrderTrackingId": "otid"})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["payment"]["status"], Payment.Status.COMPLETE)
+        self.assertTrue(body["access"]["access"])
+
+    def test_verify_accepts_merchant_reference_snake_case(self):
+        with mock.patch("catalog.pesapal.transaction_status", return_value={"payment_status_code": 1}):
+            resp = self.client.get(self.url, {"merchant_reference": "mref"})
+        self.assertEqual(resp.status_code, 200)
+
+    def test_unknown_payment_404(self):
+        resp = self.client.get(self.url, {"OrderTrackingId": "does-not-exist"})
+        self.assertEqual(resp.status_code, 404)
+
+    def test_payment_scoped_to_current_user(self):
+        other = make_user(email="other@example.com")
+        self.client.force_login(other)
+        resp = self.client.get(self.url, {"OrderTrackingId": "otid"})
+        self.assertEqual(resp.status_code, 404)
+
+    def test_never_submitted_payment_400(self):
+        self.payment.order_tracking_id = None
+        self.payment.save(update_fields=["order_tracking_id"])
+        resp = self.client.get(self.url, {"merchant_reference": "mref"})
+        self.assertEqual(resp.status_code, 400)
+
+    def test_pesapal_error_returns_502(self):
+        with mock.patch("catalog.pesapal.transaction_status", side_effect=pesapal.PesapalError("timeout")):
+            resp = self.client.get(self.url, {"OrderTrackingId": "otid"})
+        self.assertEqual(resp.status_code, 502)
+
+
+class IpnViewTests(TestCase):
+    def setUp(self):
+        self.plan = make_plan()
+        self.user = make_user()
+        self.payment = Payment.objects.create(
+            user=self.user, plan=self.plan, amount=Decimal("5.00"),
+            merchant_reference="mref", order_tracking_id="otid",
+        )
+        self.url = "/api/billing/ipn/"
+
+    def test_ipn_completes_payment_via_get(self):
+        with mock.patch("catalog.pesapal.transaction_status", return_value={"payment_status_code": 1}):
+            resp = self.client.get(self.url, {"OrderTrackingId": "otid"})
+        self.assertEqual(resp.status_code, 200)
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, Payment.Status.COMPLETE)
+        self.assertTrue(billing.has_access(self.user))
+
+    def test_ipn_accepts_post_without_csrf(self):
+        with mock.patch("catalog.pesapal.transaction_status", return_value={"payment_status_code": 1}):
+            resp = self.client.post(self.url, {"OrderTrackingId": "otid"})
+        self.assertEqual(resp.status_code, 200)
+
+    def test_ipn_ignores_unknown_reference(self):
+        resp = self.client.get(self.url, {"OrderTrackingId": "nope"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["ignored"])
+
+    def test_ipn_transient_error_returns_502_for_retry(self):
+        with mock.patch("catalog.pesapal.transaction_status", side_effect=pesapal.PesapalError("boom")):
+            resp = self.client.get(self.url, {"OrderTrackingId": "otid"})
+        self.assertEqual(resp.status_code, 502)
+
+
+class BillingInfoViewTests(TestCase):
+    def setUp(self):
+        self.active = make_plan(code="monthly", name="Monthly", active=True)
+        self.inactive = make_plan(code="legacy", name="Legacy", active=False)
+        self.user = make_user()
+
+    def test_plans_lists_active_only(self):
+        resp = self.client.get("/api/billing/plans/")
+        codes = [p["id"] for p in resp.json()]
+        self.assertIn("monthly", codes)
+        self.assertNotIn("legacy", codes)
+
+    def test_billing_me_requires_login(self):
+        self.assertEqual(self.client.get("/api/billing/me/").status_code, 302)
+
+    def test_billing_me_returns_access_and_payments(self):
+        Payment.objects.create(
+            user=self.user, plan=self.active, amount=Decimal("5.00"),
+            merchant_reference="m", status=Payment.Status.COMPLETE,
+        )
+        self.client.force_login(self.user)
+        body = self.client.get("/api/billing/me/").json()
+        self.assertIn("access", body)
+        self.assertEqual(len(body["payments"]), 1)
+
+
+class SessionViewTests(TestCase):
+    def test_me_requires_login(self):
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 302)
+
+    def test_me_returns_user_and_is_not_cached(self):
+        user = make_user()
+        self.client.force_login(user)
+        resp = self.client.get("/api/auth/me/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["user"]["email"], user.email)
+        self.assertIn("no-store", resp["Cache-Control"])
+
+
+class PaywallTests(TestCase):
+    def setUp(self):
+        self.movie = Movie.objects.create(
+            slug="demo", title="Demo", year=2024, runtime="1h", description="d",
+            genres=["Action"], is_published=True, bunny_video_id="vid",
+            bunny_library_id="lib", stream_status=Movie.StreamStatus.READY,
+        )
+        self.user = make_user()
+
+    def test_detail_paywalled_without_access(self):
+        self.client.force_login(self.user)
+        resp = self.client.get(f"/api/movies/{self.movie.slug}/")
+        self.assertEqual(resp.status_code, 403)
+        self.assertTrue(resp.json()["paywall"])
+
+    def test_detail_unlocked_after_payment(self):
+        plan = make_plan()
+        payment = Payment.objects.create(
+            user=self.user, plan=plan, amount=Decimal("5.00"),
+            merchant_reference="m", status=Payment.Status.COMPLETE,
+        )
+        payment.grant_access()
+        self.client.force_login(self.user)
+        resp = self.client.get(f"/api/movies/{self.movie.slug}/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("embed_url", resp.json())
+
+    def test_list_requires_login(self):
+        self.assertEqual(self.client.get("/api/movies/").status_code, 302)
+
+    def test_list_hides_stream_from_non_subscribers(self):
+        self.client.force_login(self.user)
+        resp = self.client.get("/api/movies/")
+        item = next(m for m in resp.json() if m["id"] == "demo")
+        self.assertTrue(item["locked"])
+        self.assertIsNone(item["embed_url"])
+
+
+# --------------------------------------------------------------------------- #
+# VJs and cast
+# --------------------------------------------------------------------------- #
+class VJApiTests(TestCase):
+    def setUp(self):
+        self.user = make_user()
+        self.approved = VJ.objects.create(
+            name="Ssalongo Voices",
+            location="Kampala",
+            languages=["Luganda", "English"],
+            bio="Voicing films since 2019.",
+            status=VJ.Status.APPROVED,
+        )
+        self.pending = VJ.objects.create(name="Pending VJ")
+        self.movie = Movie.objects.create(
+            slug="vj-film", title="VJ Film", year=2024, runtime="1h", description="d",
+            genres=["Drama"], is_published=True, vj=self.approved,
+        )
+        CastMember.objects.create(movie=self.movie, name="Ada Nakato", role="Lead")
+
+    def test_list_shows_only_approved_vjs(self):
+        body = self.client.get("/api/vjs/").json()
+        ids = [vj["id"] for vj in body]
+        self.assertIn(self.approved.slug, ids)
+        self.assertNotIn(self.pending.slug, ids)
+        item = next(vj for vj in body if vj["id"] == self.approved.slug)
+        self.assertEqual(item["movie_count"], 1)
+
+    def test_detail_includes_published_movies(self):
+        body = self.client.get(f"/api/vjs/{self.approved.slug}/").json()
+        self.assertEqual(body["name"], "Ssalongo Voices")
+        self.assertEqual([movie["id"] for movie in body["movies"]], ["vj-film"])
+
+    def test_pending_vj_detail_is_hidden(self):
+        self.assertEqual(self.client.get(f"/api/vjs/{self.pending.slug}/").status_code, 404)
+
+    def test_movie_payload_carries_vj_credit_and_cast(self):
+        self.client.force_login(self.user)
+        body = self.client.get("/api/movies/").json()
+        movie = next(item for item in body if item["id"] == "vj-film")
+        self.assertEqual(movie["vj"]["name"], "Ssalongo Voices")
+        self.assertEqual(movie["cast"], [{"name": "Ada Nakato", "role": "Lead", "photo": ""}])
+
+    def test_apply_requires_login(self):
+        resp = post_json(self.client, "/api/vjs/apply/", {"name": "New Voice", "languages": ["Luganda"]})
+        self.assertEqual(resp.status_code, 302)
+
+    def test_apply_creates_pending_application(self):
+        self.client.force_login(self.user)
+        resp = post_json(
+            self.client,
+            "/api/vjs/apply/",
+            {"name": "New Voice", "location": "Mbale", "languages": ["Luganda"], "bio": "Hello"},
+        )
+        self.assertEqual(resp.status_code, 201)
+        application = VJ.objects.get(user=self.user)
+        self.assertEqual(application.status, VJ.Status.PENDING)
+        self.assertEqual(application.slug, "new-voice")
+        self.assertEqual(application.languages, ["Luganda"])
+
+    def test_apply_accepts_comma_separated_languages(self):
+        self.client.force_login(self.user)
+        resp = post_json(
+            self.client, "/api/vjs/apply/", {"name": "New Voice", "languages": "Luganda, English"}
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(VJ.objects.get(user=self.user).languages, ["Luganda", "English"])
+
+    def test_apply_rejects_bad_photo_url(self):
+        self.client.force_login(self.user)
+        resp = post_json(
+            self.client,
+            "/api/vjs/apply/",
+            {"name": "New Voice", "languages": ["Luganda"], "photo": "javascript:alert(1)"},
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_approved_vj_cannot_reapply(self):
+        approved_user = make_user(email="approved@example.com")
+        VJ.objects.create(name="Approved", user=approved_user, status=VJ.Status.APPROVED)
+        self.client.force_login(approved_user)
+        resp = post_json(
+            self.client, "/api/vjs/apply/", {"name": "Approved", "languages": ["Luganda"]}
+        )
+        self.assertEqual(resp.status_code, 409)
+
+    def test_vj_me_returns_application_status(self):
+        self.client.force_login(self.user)
+        body = self.client.get("/api/vjs/me/").json()
+        self.assertIsNone(body["vj"])
+        VJ.objects.create(name="New Voice", user=self.user)
+        body = self.client.get("/api/vjs/me/").json()
+        self.assertEqual(body["vj"]["status"], VJ.Status.PENDING)
+
+
+class VJPageTests(TestCase):
+    def setUp(self):
+        self.user = make_user()
+        self.vj = VJ.objects.create(name="Ssalongo Voices", status=VJ.Status.APPROVED)
+
+    def test_pages_require_login(self):
+        for page in ("vjs.html", "vj.html", "become-a-vj.html"):
+            with self.subTest(page=page):
+                self.assertEqual(self.client.get(f"/{page}").status_code, 302)
+
+    def test_pages_render_for_signed_in_users(self):
+        self.client.force_login(self.user)
+        for page in ("vjs.html", f"vj.html?id={self.vj.slug}", "become-a-vj.html"):
+            with self.subTest(page=page):
+                self.assertEqual(self.client.get(f"/{page}").status_code, 200)
+
+    def test_unknown_page_still_404s(self):
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get("/not-a-real-page.html").status_code, 404)
+
+
+# --------------------------------------------------------------------------- #
+# Admin (guards the readonly-fieldset render + the re-check action)
+# --------------------------------------------------------------------------- #
+class AdminTests(TestCase):
+    def setUp(self):
+        self.superuser = User.objects.create_superuser("admin@example.com", "admin@example.com", "pw123456")
+        self.plan = make_plan()
+        self.user = make_user()
+        self.sub = Subscription.objects.create(
+            user=self.user, plan=self.plan, status=Subscription.Status.ACTIVE,
+            started_at=timezone.now(), expires_at=timezone.now() + timezone.timedelta(days=30),
+        )
+        self.payment = Payment.objects.create(
+            user=self.user, plan=self.plan, amount=Decimal("5.00"),
+            merchant_reference="m", order_tracking_id="otid",
+            status=Payment.Status.COMPLETE, subscription=self.sub,
+        )
+        self.client.force_login(self.superuser)
+
+    def test_subscription_change_form_renders(self):
+        resp = self.client.get(f"/admin/catalog/subscription/{self.sub.pk}/change/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_payment_change_form_renders(self):
+        resp = self.client.get(f"/admin/catalog/payment/{self.payment.pk}/change/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_vj_change_form_renders(self):
+        vj = VJ.objects.create(name="Admin VJ", location="Kampala", languages=["Luganda"])
+        resp = self.client.get(f"/admin/catalog/vj/{vj.pk}/change/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_movie_change_form_renders_with_cast_and_vj(self):
+        vj = VJ.objects.create(name="Admin VJ")
+        movie = Movie.objects.create(
+            slug="admin-film", title="Admin Film", year=2024, runtime="1h",
+            description="d", genres=["Drama"], vj=vj,
+        )
+        CastMember.objects.create(movie=movie, name="Ada Nakato", role="Lead")
+        resp = self.client.get(f"/admin/catalog/movie/{movie.pk}/change/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_recheck_pesapal_action_updates_status(self):
+        pending = Payment.objects.create(
+            user=self.user, plan=self.plan, amount=Decimal("5.00"),
+            merchant_reference="m2", order_tracking_id="otid-2", status=Payment.Status.PENDING,
+        )
+        request = RequestFactory().post("/admin/catalog/payment/")
+        request.user = self.superuser
+        request.session = SessionStore()
+        request._messages = FallbackStorage(request)
+        payment_admin = admin.site._registry[Payment]
+        with mock.patch("catalog.pesapal.transaction_status", return_value={"payment_status_code": 1}):
+            payment_admin.recheck_pesapal(request, Payment.objects.filter(pk=pending.pk))
+        pending.refresh_from_db()
+        self.assertEqual(pending.status, Payment.Status.COMPLETE)
+        self.assertTrue(billing.has_access(self.user))
+
+
+# --------------------------------------------------------------------------- #
+# Watchlist
+# --------------------------------------------------------------------------- #
+class WatchlistApiTests(TestCase):
+    def setUp(self):
+        self.user = make_user()
+        self.movie = Movie.objects.create(
+            slug="save-me", title="Save Me", year=2024, runtime="1h", description="d",
+            genres=["Drama"], is_published=True,
+        )
+
+    def test_requires_login(self):
+        self.assertEqual(self.client.get("/api/watchlist/").status_code, 302)
+        self.assertEqual(post_json(self.client, "/api/watchlist/add/", {"id": "save-me"}).status_code, 302)
+
+    def test_add_list_and_remove(self):
+        self.client.force_login(self.user)
+        resp = post_json(self.client, "/api/watchlist/add/", {"id": "save-me"})
+        self.assertEqual(resp.status_code, 201)
+        self.assertTrue(resp.json()["added"])
+
+        # Saving the same title twice is idempotent.
+        resp = post_json(self.client, "/api/watchlist/add/", {"id": "save-me"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.json()["added"])
+
+        body = self.client.get("/api/watchlist/").json()
+        self.assertEqual([item["id"] for item in body], ["save-me"])
+
+        resp = self.client.delete("/api/watchlist/save-me/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.client.get("/api/watchlist/").json(), [])
+
+    def test_remove_missing_returns_404(self):
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.delete("/api/watchlist/save-me/").status_code, 404)
+
+    def test_unpublished_title_cannot_be_saved(self):
+        hidden = Movie.objects.create(
+            slug="hidden", title="Hidden", year=2024, runtime="1h", description="d",
+            genres=["Drama"], is_published=False,
+        )
+        self.client.force_login(self.user)
+        resp = post_json(self.client, "/api/watchlist/add/", {"id": hidden.slug})
+        self.assertEqual(resp.status_code, 404)
+
+
+# --------------------------------------------------------------------------- #
+# Signed-in devices
+# --------------------------------------------------------------------------- #
+class DeviceTests(TestCase):
+    def setUp(self):
+        self.user = make_user()
+        self.other = make_user(email="other@example.com")
+
+    def test_middleware_records_todays_session(self):
+        self.client.force_login(self.user)
+        self.client.get("/api/referrals/")
+        self.assertTrue(
+            UserDevice.objects.filter(user=self.user, session_key=self.client.session.session_key).exists()
+        )
+
+    def test_list_requires_login_and_marks_current_device(self):
+        self.assertEqual(self.client.get("/api/auth/devices/").status_code, 302)
+        self.client.force_login(self.user)
+        self.client.get("/api/referrals/")  # ensure the session row + device exist
+        body = self.client.get("/api/auth/devices/").json()
+        self.assertEqual(len(body), 1)
+        self.assertTrue(body[0]["is_current"])
+
+    def test_revoke_other_device(self):
+        self.client.force_login(self.user)
+        self.client.get("/api/referrals/")
+        other_device = UserDevice.objects.create(user=self.user, session_key="old-session", name="Old phone")
+        resp = self.client.post(f"/api/auth/devices/{other_device.pk}/revoke/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(UserDevice.objects.filter(pk=other_device.pk).exists())
+
+    def test_cannot_revoke_current_device(self):
+        self.client.force_login(self.user)
+        self.client.get("/api/referrals/")
+        current = UserDevice.objects.get(session_key=self.client.session.session_key)
+        resp = self.client.post(f"/api/auth/devices/{current.pk}/revoke/")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_cannot_revoke_someone_elses_device(self):
+        foreign = UserDevice.objects.create(user=self.other, session_key="foreign-session")
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.post(f"/api/auth/devices/{foreign.pk}/revoke/").status_code, 404)
+
+    def test_logout_removes_device_row(self):
+        self.client.force_login(self.user)
+        self.client.get("/api/referrals/")
+        key = self.client.session.session_key
+        self.client.post("/api/auth/logout/")
+        self.assertFalse(UserDevice.objects.filter(session_key=key).exists())
+
+
+# --------------------------------------------------------------------------- #
+# Referrals
+# --------------------------------------------------------------------------- #
+class ReferralTests(TestCase):
+    def setUp(self):
+        self.inviter = make_user(email="inviter@example.com")
+        self.profile = ReferralProfile.for_user(self.inviter)
+        self.plan = make_plan(days=30)
+
+    def _invite(self, number, paid=True):
+        invitee = make_user(email=f"invitee{number}@example.com")
+        Referral.objects.create(inviter=self.inviter, invitee=invitee)
+        if paid:
+            payment = Payment.objects.create(
+                user=invitee, plan=self.plan, amount=Decimal("5.00"),
+                merchant_reference=f"ref-{number}", status=Payment.Status.COMPLETE,
+            )
+            payment.grant_access()
+        return invitee
+
+    def test_code_is_generated_and_unique(self):
+        other = ReferralProfile.for_user(make_user(email="second@example.com"))
+        self.assertEqual(len(self.profile.code), 8)
+        self.assertNotEqual(self.profile.code, other.code)
+
+    def test_signup_with_valid_code_records_referral(self):
+        resp = post_json(
+            self.client,
+            "/api/auth/signup/",
+            {"name": "Friend", "email": "friend@example.com", "password": "pw123456", "ref": self.profile.code.lower()},
+        )
+        self.assertEqual(resp.status_code, 201)
+        invitee = User.objects.get(email="friend@example.com")
+        self.assertTrue(Referral.objects.filter(inviter=self.inviter, invitee=invitee).exists())
+
+    def test_signup_with_invalid_code_is_rejected(self):
+        resp = post_json(
+            self.client,
+            "/api/auth/signup/",
+            {"name": "Friend", "email": "friend@example.com", "password": "pw123456", "ref": "BADCODE1"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(User.objects.filter(email="friend@example.com").exists())
+
+    def test_four_paid_invites_earn_nothing(self):
+        for number in range(4):
+            self._invite(number)
+        self.assertFalse(self.inviter.subscriptions.filter(plan__isnull=True).exists())
+        self.client.force_login(self.inviter)
+        body = self.client.get("/api/referrals/").json()
+        self.assertEqual(body["subscribed"], 4)
+        self.assertEqual(body["rewards_earned"], 0)
+        self.assertEqual(body["progress"], 4)
+
+    def test_fifth_paid_invite_earns_a_free_month(self):
+        for number in range(5):
+            self._invite(number)
+        reward = self.inviter.subscriptions.get(plan__isnull=True)
+        self.assertEqual(reward.status, Subscription.Status.ACTIVE)
+        self.assertAlmostEqual(
+            reward.expires_at.date(), (timezone.now() + timezone.timedelta(days=30)).date()
+        )
+        referrals = Referral.objects.filter(inviter=self.inviter)
+        self.assertEqual(referrals.filter(rewarded_at__isnull=False).count(), 5)
+
+    def test_unpaid_invites_do_not_count(self):
+        for number in range(5):
+            self._invite(number, paid=False)
+        self.assertFalse(self.inviter.subscriptions.filter(plan__isnull=True).exists())
+
+    def test_reward_stacks_on_existing_subscription(self):
+        Subscription.objects.create(
+            user=self.inviter, plan=self.plan, status=Subscription.Status.ACTIVE,
+            started_at=timezone.now(), expires_at=timezone.now() + timezone.timedelta(days=10),
+        )
+        for number in range(5):
+            self._invite(number)
+        reward = self.inviter.subscriptions.get(plan__isnull=True)
+        self.assertAlmostEqual(
+            reward.expires_at.date(), (timezone.now() + timezone.timedelta(days=40)).date()
+        )
+
+    def test_reward_requires_a_fresh_batch(self):
+        for number in range(5):
+            self._invite(number)
+        self.assertEqual(self.inviter.subscriptions.filter(plan__isnull=True).count(), 1)
+        self._invite(5)
+        # The sixth paid invite starts a new batch; no second reward yet.
+        self.assertEqual(self.inviter.subscriptions.filter(plan__isnull=True).count(), 1)
+        for number in range(6, 10):
+            self._invite(number)
+        self.assertEqual(self.inviter.subscriptions.filter(plan__isnull=True).count(), 2)
+
+    def test_referral_api_payload(self):
+        for number in range(5):
+            self._invite(number)
+        self.client.force_login(self.inviter)
+        body = self.client.get("/api/referrals/").json()
+        self.assertEqual(body["code"], self.profile.code)
+        self.assertEqual(body["invited"], 5)
+        self.assertEqual(body["subscribed"], 5)
+        self.assertEqual(body["rewards_earned"], 1)
+        self.assertEqual(body["progress"], 0)
+        self.assertEqual(body["required"], 5)
+        self.assertEqual(body["reward_days"], 30)
+        self.assertEqual(body["max_invites"], 20)
+        self.assertEqual(body["remaining"], 15)
+        self.assertFalse(body["limit_reached"])
+        self.assertEqual(body["discount_percent"], 20)
+        self.assertIn(f"ref={self.profile.code}", body["signup_url"])
+
+    def test_invite_limit_blocks_signups(self):
+        for number in range(20):
+            Referral.objects.create(
+                inviter=self.inviter, invitee=make_user(email=f"cap{number}@example.com")
+            )
+        resp = post_json(
+            self.client,
+            "/api/auth/signup/",
+            {"name": "Friend", "email": "overlimit@example.com", "password": "pw123456", "ref": self.profile.code},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("20-friend limit", resp.json()["error"])
+        self.assertFalse(User.objects.filter(email="overlimit@example.com").exists())
+
+    def test_signup_still_allowed_just_below_limit(self):
+        for number in range(19):
+            Referral.objects.create(
+                inviter=self.inviter, invitee=make_user(email=f"cap{number}@example.com")
+            )
+        resp = post_json(
+            self.client,
+            "/api/auth/signup/",
+            {"name": "Friend", "email": "lastinvite@example.com", "password": "pw123456", "ref": self.profile.code},
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(Referral.objects.filter(inviter=self.inviter).count(), 20)
+
+    def test_referred_invitee_sees_monthly_discount_offer(self):
+        invitee = self._invite(0, paid=False)
+        self.client.force_login(invitee)
+        offer = self.client.get("/api/auth/me/").json()["user"]["invite_offer"]
+        self.assertEqual(offer["percent"], 20)
+        self.assertEqual(offer["plan"], "monthly")
+        self.assertEqual(offer["price"], 4.0)
+        self.assertEqual(offer["discount"], 1.0)
+
+    def test_offer_disappears_after_first_paid_subscription(self):
+        invitee = self._invite(0, paid=True)
+        self.client.force_login(invitee)
+        self.assertIsNone(self.client.get("/api/auth/me/").json()["user"]["invite_offer"])
+
+    def test_offer_not_shown_to_people_who_were_not_invited(self):
+        self.client.force_login(self.inviter)
+        self.assertIsNone(self.client.get("/api/auth/me/").json()["user"]["invite_offer"])

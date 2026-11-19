@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block title %}VJs | Fena Tulabe{% endblock %}
+{% block page %}vjs{% endblock %}
+
+{% block content %}
+<div class="page">
+    <div class="vj-head">
+        <div>
+            <h1 class="page-title">VJs</h1>
+            <p class="page-sub">The translators and narrators who bring each film to life.</p>
+        </div>
+        <a class="btn" href="become-a-vj.html"><i class="fas fa-microphone"></i> Become a VJ</a>
+    </div>
+    <div class="vj-search">
+        <i class="fas fa-search"></i>
+        <input id="vjSearch" type="search" placeholder="Search by name, language, or place" aria-label="Search VJs">
+    </div>
+    <div class="vj-grid" id="vjsGrid"></div>
+    <div class="empty-state" id="vjEmpty" style="display:none">
+        <p>No VJs are listed yet. Approved profiles show up here.</p>
+    </div>
+</div>
+{% endblock %}

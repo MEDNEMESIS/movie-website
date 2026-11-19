@@ -1,0 +1,26 @@
+# systemd service for Gunicorn (activated by gunicorn-fenatulabe.socket)
+# Install to: /etc/systemd/system/gunicorn-fenatulabe.service
+#
+# Assumes the project is at /srv/fenatulabe and a virtualenv at /srv/fenatulabe/.venv
+# Adjust User/paths to match your server.
+[Unit]
+Description=Gunicorn daemon for Fena Tulabe
+Requires=gunicorn-fenatulabe.socket
+After=network.target
+
+[Service]
+User=www-data
+Group=www-data
+WorkingDirectory=/srv/fenatulabe
+Environment="PATH=/srv/fenatulabe/.venv/bin"
+# --timeout must exceed the longest Bunny upload (nginx proxy_read_timeout is 1800s)
+ExecStart=/srv/fenatulabe/.venv/bin/gunicorn \
+    --workers 3 \
+    --timeout 1800 \
+    --bind unix:/run/gunicorn/fenatulabe.sock \
+    config.wsgi:application
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

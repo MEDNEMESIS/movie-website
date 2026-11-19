@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+
+{% block title %}Series | Fena Tulabe{% endblock %}
+{% block page %}series{% endblock %}
+
+{% block content %}
+<div class="page">
+    <h1 class="page-title">Series</h1>
+    <p class="page-sub">Binge-ready shows streaming on Fena Tulabe.</p>
+    <div class="filters">
+        <button class="chip active" data-genre="all">All</button>
+        <button class="chip" data-genre="Drama">Drama</button>
+        <button class="chip" data-genre="Crime">Crime</button>
+        <button class="chip" data-genre="Comedy">Comedy</button>
+        <button class="chip" data-genre="Mystery">Mystery</button>
+    </div>
+    <div class="catalog-grid" id="catalog"></div>
+</div>
+{% endblock %}

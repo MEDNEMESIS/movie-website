@@ -1,0 +1,97 @@
+.bunny-widget {
+    margin: 10px 0 4px;
+}
+
+.bunny-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.bunny-btn {
+    display: inline-block;
+    padding: 6px 14px;
+    border: 1px solid rgba(128, 128, 128, 0.6);
+    border-radius: 4px;
+    background: rgba(128, 128, 128, 0.15);
+    color: inherit;
+    font-size: 13px;
+    line-height: 1.4;
+    cursor: pointer;
+}
+
+.bunny-btn:hover {
+    background: rgba(128, 128, 128, 0.3);
+}
+
+.bunny-btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.bunny-btn-primary {
+    background: #28a745;
+    border-color: #1e7e34;
+    color: #fff;
+    font-weight: 600;
+}
+
+.bunny-btn-primary:hover {
+    background: #218838;
+}
+
+.bunny-stop {
+    border-color: #dc3545;
+    color: #dc3545;
+    background: transparent;
+}
+
+.bunny-progress {
+    margin-top: 8px;
+    max-width: 560px;
+}
+
+.bunny-progress-track {
+    height: 14px;
+    border-radius: 7px;
+    background: rgba(128, 128, 128, 0.25);
+    overflow: hidden;
+}
+
+.bunny-progress-fill {
+    height: 100%;
+    width: 0;
+    background: linear-gradient(90deg, #28a745, #5cb85c);
+    transition: width 0.25s ease;
+}
+
+.bunny-progress-label {
+    margin-top: 4px;
+    font-size: 12px;
+    opacity: 0.85;
+}
+
+.bunny-msg {
+    margin-top: 6px;
+    font-size: 12.5px;
+}
+
+.bunny-msg.bunny-ok {
+    color: #28a745;
+    font-weight: 600;
+}
+
+.bunny-msg.bunny-error {
+    color: #e74c3c;
+}
+
+.bunny-episode-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+td.field-bunny_video_id .bunny-msg {
+    margin-top: 4px;
+}

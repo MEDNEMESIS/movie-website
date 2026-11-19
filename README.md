@@ -1,0 +1,696 @@
+# Fena Tulabe — Bunny Stream Configuration Guide
+
+This guide explains, step by step, how to connect this Django movie website to **Bunny Stream**
+(bunny.net's video hosting/encoding service) so that videos uploaded in Django Admin are
+encoded by Bunny and played on the website's watch page.
+
+---
+
+## 1. How the pieces fit together
+
+```
+Django Admin (Add Movie + video file)
+        │  catalog/bunny.py → create_and_upload()
+        ▼
+Bunny Stream  ── creates video ──► uploads file ──► encodes in the cloud
+        │
+        │  (a) webhook POST  ──►  /api/bunny/webhook/   (instant status updates)
+        │  (b) on-demand GET ──►  catalog/bunny.py → refresh_movie()
+        ▼
+Movie.stream_status / encode_progress  (Django DB)
+        │
+        ▼
+/api/movies/<slug>/  ──►  static/app.js  ──►  Bunny iframe player (watch page)
+```
+
+* **Upload path:** `catalog/admin.py` accepts a `video_file` on the Movie form and calls
+  `catalog/bunny.py:create_and_upload()`, which creates the video in Bunny
+  (`POST /library/{id}/videos`), then streams the file up
+  (`PUT /library/{id}/videos/{guid}`), then reads back the first status.
+* **Status path:** Bunny encodes in the background. Status reaches Django in two ways:
+  1. **Webhook** (recommended): Bunny POSTs to `/api/bunny/webhook/` whenever a video event happens.
+  2. **Polling fallback:** every time a visitor opens a title that is not ready yet,
+     `catalog/views.py:movie_detail()` calls `refresh_movie()`; the admin also has a
+     **"Refresh Bunny encode status"** bulk action.
+* **Play path:** once `stream_status == 4 (Ready)` and a `bunny_video_id` exists,
+  `Movie.embed_url` builds `https://player.mediadelivery.net/embed/{libraryId}/{videoGuid}`
+  and the watch page swaps the placeholder for the Bunny player iframe.
+
+Relevant code: `catalog/bunny.py` (API client), `catalog/admin.py` (upload UI),
+`catalog/views.py` (`bunny_webhook`), `catalog/models.py` (`StreamStatus`, `embed_url`),
+`config/settings.py` (the four `BUNNY_*` settings read from `.env`).
+
+---
+
+## 2. Prerequisites
+
+1. A [bunny.net](https://bunny.net) account with some credit (Stream is pay-as-you-go).
+2. This project running locally:
+   ```bash
+   pip install -r requirements.txt
+   python manage.py migrate
+   python manage.py runserver
+   ```
+3. A Django superuser (`python manage.py createsuperuser`) so you can reach `/admin/`.
+4. The `.env` file in the project root (copy `.env.example` if missing).
+
+---
+
+## 3. Step 1 — Create a Stream video library
+
+1. Log in at **bunny.net**.
+2. In the left-hand menu choose **Stream**.
+3. Click **Add video library** (or use an existing one).
+4. Give it a name (e.g. `fena-tulabe`), pick the closest **storage region**, and create it.
+
+One library is enough for the whole site; every Movie row stores the library it belongs to
+(`Movie.bunny_library_id`, auto-filled from `.env` when left blank).
+
+---
+
+## 4. Step 2 — Find your Library ID and API key
+
+1. In bunny.net go to **Stream → your library**.
+2. Open the **API** section of that library (sometimes labelled *API & player*).
+3. Copy the two values shown there:
+   * **Library ID** — a numeric id (e.g. `103492`).
+   * **API key** — the secret `AccessKey` used in the `AccessKey` HTTP header.
+     Treat it like a password; never commit it to git.
+
+These are exactly the values `catalog/bunny.py` sends:
+base URL `https://video.bunnycdn.com/library/{LibraryID}/...` with header `AccessKey: {API key}`.
+
+---
+
+## 5. Step 3 — Fill in `.env`
+
+Edit the `.env` file in the project root:
+
+```dotenv
+# Required for uploads + status refresh
+BUNNY_LIBRARY_ID=103492                 # Stream → your library → API
+BUNNY_API_KEY=0573f0ac-xxxx-xxxx-xxxx   # Stream → your library → API (AccessKey)
+
+# Optional
+BUNNY_CDN_HOSTNAME=vz-12345678-9ab.b-cdn.net   # your library's pull-zone hostname (reserved for future direct-MP4 URLs)
+BUNNY_WEBHOOK_SECRET=some-long-random-string   # shared secret for /api/bunny/webhook/ (see §8)
+```
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `BUNNY_LIBRARY_ID` | `settings.BUNNY_LIBRARY_ID` → `bunny.py` | Target library for create/upload/get calls |
+| `BUNNY_API_KEY` | `settings.BUNNY_API_KEY` → `bunny.py` | `AccessKey` header for every Stream API call |
+| `BUNNY_CDN_HOSTNAME` | `settings.BUNNY_CDN_HOSTNAME` | Reserved; not required today |
+| `BUNNY_WEBHOOK_SECRET` | `catalog/views.py:bunny_webhook` | Rejects webhook calls that don't present the secret |
+
+**Restart the dev server after editing `.env`** (settings are read at startup).
+
+Quick sanity check that Django can talk to Bunny:
+
+```bash
+python manage.py shell -c "from catalog import bunny; print(bunny.get_video.__module__)"   # imports ok
+```
+
+then in **Admin → Movies → tick a movie → "Refresh Bunny encode status"**: a success message
+means the credentials work; an error message shows Bunny's HTTP status otherwise.
+
+---
+
+## 6. Step 4 — Upload your first video from Django Admin
+
+1. Open `/admin/` → **Movies → Add movie**.
+2. Fill the title details (title, slug, year, genres as JSON list, poster/backdrop URL **or**
+   upload poster/backdrop images, tags).
+3. In the **Bunny Stream** section choose a file under **Video file** (`.mp4` works best).
+4. Click **Save**.
+
+What happens on save (`catalog/admin.py:save_model` → `bunny.create_and_upload`):
+
+1. `POST /library/{id}/videos` creates an empty video → stores `bunny_video_id`.
+2. `PUT /library/{id}/videos/{guid}` streams your file to Bunny (large files are fine;
+   the request allows up to 30 minutes).
+3. Status is set to `Uploaded`, then Bunny takes over: `Processing → Transcoding → Ready`.
+
+A green admin message means the upload succeeded; a red one quotes Bunny's error
+(e.g. missing credentials: *"Set BUNNY_LIBRARY_ID and BUNNY_API_KEY in your .env file."*).
+
+> Tip: you can skip the file upload entirely if the video already exists in Bunny —
+> just paste its guid into **Bunny video id** and save; Django will fetch its status.
+
+---
+
+## 7. Step 5 — Understand the encode statuses
+
+`Movie.stream_status` mirrors Bunny's numeric video status:
+
+| Value | Label | Meaning |
+|---|---|---|
+| 0 | Created | Video row exists in Bunny, no file yet |
+| 1 | Uploaded | File received, queueing |
+| 2 | Processing | Bunny is analysing the file |
+| 3 | Transcoding | Renditions (240p…1080p) are being built |
+| 4 | Ready | **Playable** — watch page shows the Bunny player |
+| 5 | Error | Encoding failed — check the video in the Bunny dashboard |
+| 6 | Upload failed | The PUT to Bunny failed (network/size/credentials) |
+| 9 | Not uploaded | No Bunny video attached yet |
+
+While the status is below 4 the watch page shows a placeholder with
+`encode_progress` (e.g. *"Transcoding · 62% encoded"*). The admin list and the
+**Player** preview box on the Movie form show the same information.
+
+---
+
+## 8. Step 6 — Configure the Bunny webhook (recommended)
+
+Without a webhook, statuses only update when someone opens the title or you run the
+refresh action. The webhook pushes updates the moment Bunny finishes encoding.
+
+### 8.1 Pick a secret
+
+Choose any long random string, put the **same value** in:
+
+* `.env` → `BUNNY_WEBHOOK_SECRET`
+* the webhook URL query string (below)
+
+`catalog/views.py:bunny_webhook` accepts a request only when the secret is presented
+either as `?secret=...` or as an `Authorization` header; otherwise it answers **401**.
+If `BUNNY_WEBHOOK_SECRET` is empty the endpoint accepts all calls — set it in production.
+
+### 8.2 Register the URL in Bunny
+
+1. bunny.net → **Stream → your library → Webhooks** (webhook settings of the library).
+2. Add a new webhook endpoint with the URL:
+
+   ```
+   https://YOUR-DOMAIN/api/bunny/webhook/?secret=YOUR-BUNNY_WEBHOOK-SECRET
+   ```
+
+3. Enable the video events — at minimum **Encoding** and **Finished**; enabling all of
+   them is harmless (unknown events are ignored).
+4. Save.
+
+Bunny POSTs a small JSON body on every event:
+
+```json
+{ "VideoLibraryId": 103492, "VideoGuid": "9b4d1c2e-1234-5678-9abc-def012345678", "Status": 4 }
+```
+
+The handler matches `VideoGuid` to `Movie.bunny_video_id` and then re-reads the full video
+object from Bunny (`refresh_movie`) so `encode_progress` and the final status are always
+exact. Unrecognised guids are acknowledged with `{"ok": true, "ignored": true}`.
+
+### 8.3 Local development (Bunny can't reach `localhost`)
+
+Expose your dev server with a tunnel, then register the tunnel URL in Bunny:
+
+```bash
+ngrok http 8000
+# or: cloudflared tunnel --url http://localhost:8000
+```
+
+Use the printed `https://xxxx.ngrok-free.app` host in the webhook URL:
+
+```
+https://xxxx.ngrok-free.app/api/bunny/webhook/?secret=YOUR-SECRET
+```
+
+Test the wiring without Bunny:
+
+```bash
+curl -X POST "http://127.0.0.1:8000/api/bunny/webhook/?secret=YOUR-SECRET" \
+     -H "Content-Type: application/json" \
+     -d '{"VideoGuid":"<a real bunny_video_id from your DB>","Status":4}'
+```
+
+---
+
+## 9. Step 7 — End-to-end checklist
+
+- [ ] `.env` has `BUNNY_LIBRARY_ID` + `BUNNY_API_KEY`; server restarted.
+- [ ] Admin → Movies → Add movie → attach `video_file` → Save → green message.
+- [ ] Movie row shows status climbing `Uploaded → Processing → Transcoding → Ready`
+      (webhook or refresh action).
+- [ ] Admin Movie form **Player** box shows the Bunny iframe preview.
+- [ ] Website `watch.html?id=<slug>` plays the video in the Bunny player.
+- [ ] Webhook registered (production host or tunnel) and secret set in `.env`.
+
+---
+
+## 10. Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Admin error *"Set BUNNY_LIBRARY_ID and BUNNY_API_KEY in your .env file."* | env vars empty / server not restarted | Fill `.env`, restart `runserver` |
+| `Could not create Bunny video: 401 ...` | Wrong `BUNNY_API_KEY` | Re-copy the key from Stream → library → API |
+| `Could not create Bunny video: 404 ...` | Wrong `BUNNY_LIBRARY_ID` | Re-copy the numeric library id |
+| Status stuck at *Processing/Transcoding* | No webhook and nobody refreshed | Run admin action **Refresh Bunny encode status**, or configure §8 |
+| Webhook returns 401 | Secret mismatch | Make `?secret=` in the Bunny URL identical to `BUNNY_WEBHOOK_SECRET` |
+| Webhook never arrives locally | Bunny cannot reach `localhost` | Use an ngrok/cloudflared tunnel (§8.3) |
+| Watch page shows placeholder although Bunny says finished | Stale status in DB | Refresh action, or open the title once (it self-refreshes) |
+| `Upload failed (6)` | Network drop / file too large / key rotated | Retry the upload from the admin form |
+
+Bunny-side debugging: open **Stream → your library → videos → the video** in bunny.net to
+see encode logs, renditions and the exact error for status 5.
+
+---
+
+## 11. Security notes
+
+* `.env` is git-ignored — never commit `BUNNY_API_KEY` or `BUNNY_WEBHOOK_SECRET`.
+* The API key grants full control of your library; rotate it in the Bunny dashboard if leaked.
+* Keep `BUNNY_WEBHOOK_SECRET` set in production so strangers cannot flip your stream statuses.
+* Bunny also signs webhook deliveries with an HMAC-SHA256 header derived from your library key;
+  this project authenticates webhooks with the shared secret instead, which is sufficient for
+  the current threat model (the handler only triggers a re-read from Bunny's API).
+
+---
+
+## 12. References
+
+* Bunny Stream HTTP API: https://bunny.net/docs/stream/http-api
+* Bunny Stream webhooks: https://bunny.net/docs/stream/webhooks
+* Player embed format used by `Movie.embed_url`: `https://player.mediadelivery.net/embed/{libraryId}/{videoGuid}`
+
+---
+
+## 13. Deploying with nginx (Linux VPS)
+
+In production nginx sits in front of Django: it serves `/static/` and `/media/` straight
+from disk and proxies everything else to **Gunicorn** (a production WSGI server — never use
+`runserver` in production). Ready-made files are in the `deploy/` folder:
+
+| File | Install to | Purpose |
+|---|---|---|
+| `deploy/nginx.conf` | `/etc/nginx/sites-available/fenatulabe.conf` | HTTPS vhost, static/media, proxy, big-upload limits |
+| `deploy/gunicorn-fenatulabe.socket` | `/etc/systemd/system/` | unix socket at `/run/gunicorn/fenatulabe.sock` |
+| `deploy/gunicorn-fenatulabe.service` | `/etc/systemd/system/` | runs `gunicorn config.wsgi:application` |
+
+The examples assume the project lives at `/srv/fenatulabe` with a virtualenv at
+`/srv/fenatulabe/.venv`. Change those paths (and `server_name`) to match your server.
+
+### 13.1 Steps
+
+```bash
+# 1. Put the code on the server, create + activate a virtualenv
+cd /srv/fenatulabe
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt          # gunicorn is included (non-Windows)
+
+# 2. Production env — see §14 for exactly what to set
+nano .env
+
+# 3. Migrations + collect static into staticfiles/
+python manage.py migrate
+python manage.py collectstatic --noinput
+
+# 4. Gunicorn (socket + service)
+sudo cp deploy/gunicorn-fenatulabe.* /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now gunicorn-fenatulabe.socket gunicorn-fenatulabe.service
+
+# 5. nginx
+sudo cp deploy/nginx.conf /etc/nginx/sites-available/fenatulabe.conf
+sudo ln -s /etc/nginx/sites-available/fenatulabe.conf /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+
+# 6. Free TLS certificate (fills in ssl_certificate lines + auto HTTPS)
+sudo apt install certbot python3-certbot-nginx
+sudo certbot --nginx -d fenatulabe.com -d www.fenatulabe.com
+```
+
+### 13.2 Why these nginx settings matter for Bunny uploads
+
+* **`client_max_body_size 2g;`** — the browser POSTs the video to Django before Django
+  streams it to Bunny. nginx's default `1m` would reject big movies with **413**.
+* **`proxy_read_timeout 1800s` + gunicorn `--timeout 1800`** — the admin *Save* request
+  stays open while `bunny.py` PUTs the file (allowed up to 30 minutes). Short timeouts cut
+  large uploads off mid-stream.
+* **`location /media/`** — `config/urls.py` only serves media when `DEBUG=True`, so with
+  `DEBUG=False` nginx **must** serve admin-uploaded posters/backdrops from `media/`.
+* **`location /static/`** — served from `staticfiles/` (created by `collectstatic`);
+  re-run `collectstatic` after every deploy that changes CSS/JS/images.
+
+---
+
+## 14. What to change for Bunny Stream in production
+
+Bunny itself needs **no code changes** — only configuration. The embed player
+(`player.mediadelivery.net`) and the `/api/…` routes work unchanged behind nginx.
+
+### 14.1 `.env` on the server
+
+```dotenv
+SECRET_KEY=<a long unique random string>       # NOT "dev-only-change-me"
+DEBUG=False                                    # turns off media-in-Django, enables secure cookies
+ALLOWED_HOSTS=fenatulabe.com,www.fenatulabe.com,<server-ip>
+CSRF_TRUSTED_ORIGINS=https://fenatulabe.com,https://www.fenatulabe.com
+SECURE_SSL_REDIRECT=False                      # nginx already redirects HTTP→HTTPS (avoids a loop)
+
+BUNNY_LIBRARY_ID=103492
+BUNNY_API_KEY=0573f0ac-xxxx-xxxx-xxxx
+BUNNY_CDN_HOSTNAME=vz-12345678-9ab.b-cdn.net   # optional, as before
+BUNNY_WEBHOOK_SECRET=<same long random string used in the webhook URL>
+```
+
+* `DEBUG=False` also switches on `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE` and HSTS in
+  `config/settings.py` (added for production).
+* `CSRF_TRUSTED_ORIGINS` is **required** or login / signup / watchlist / profile POSTs will
+  fail with **403 CSRF verification failed** once served over HTTPS.
+
+### 14.2 Point the Bunny webhook at your real domain
+
+Replace the ngrok/cloudflared tunnel from §8.3 with the production URL
+(**Stream → your library → Webhooks**):
+
+```
+https://fenatulabe.com/api/bunny/webhook/?secret=<BUNNY_WEBHOOK_SECRET>
+```
+
+* The `?secret=` value must equal `BUNNY_WEBHOOK_SECRET` in `.env`, or the endpoint answers **401**.
+* Keep events **Encoding** + **Finished** enabled.
+* Verify after deploy:
+
+  ```bash
+  curl -X POST "https://fenatulabe.com/api/bunny/webhook/?secret=<SECRET>" \
+       -H "Content-Type: application/json" \
+       -d '{"VideoGuid":"<a real bunny_video_id from your DB>","Status":4}'
+  # expect: {"ok": true}
+  ```
+
+### 14.3 Production checklist
+
+- [ ] `.env`: `DEBUG=False`, real `SECRET_KEY`, correct `ALLOWED_HOSTS` + `CSRF_TRUSTED_ORIGINS`.
+- [ ] `collectstatic` run; `staticfiles/` populated.
+- [ ] nginx serving `/static/` and `/media/` (open a poster image directly to confirm).
+- [ ] `client_max_body_size` / proxy timeouts set so large admin uploads don't 413 or time out.
+- [ ] TLS active (certbot); HTTP redirects to HTTPS.
+- [ ] Bunny webhook URL updated to `https://<your-domain>/api/bunny/webhook/?secret=…` and tested.
+- [ ] Admin → upload a short video → status climbs to **Ready** → watch page plays it.
+
+---
+
+## 15. Password reset
+
+The "Forgot password?" flow emails a signed, single-use reset link.
+
+| Step | Endpoint | Page |
+|---|---|---|
+| Request a link | `POST /api/auth/password-reset/` `{email}` | `forgot-password.html` |
+| Set a new password | `POST /api/auth/password-reset-confirm/` `{uid, token, password}` | `reset-password.html?uid=…&token=…` |
+
+How it works (`catalog/views.py`):
+
+* `password_reset_request` looks the user up by email and, **only if the account exists**, builds a
+  link `…/reset-password.html?uid=<base64 pk>&token=<signed token>` using Django's
+  `default_token_generator`, then emails it. It always replies `{"ok": true}` so the endpoint
+  can't be used to discover which emails are registered.
+* `password_reset_confirm` decodes the uid, verifies the token, requires password ≥ 6 chars, and
+  calls `set_password()`. The token is tied to the user's password hash, so it becomes invalid the
+  moment the password changes — i.e. each link is single-use and expires after
+  `PASSWORD_RESET_TIMEOUT` seconds (default 3600).
+
+### Email configuration
+
+`.env` controls the mail backend (`config/settings.py`):
+
+```dotenv
+# Local dev (default): the link is printed to the Django console/log instead of being sent.
+EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend
+
+# Production (SMTP), e.g. Gmail/SES/Mailgun:
+EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+EMAIL_HOST=smtp.your-provider.com
+EMAIL_PORT=587
+EMAIL_USE_TLS=True
+EMAIL_HOST_USER=you@your-domain.com
+EMAIL_HOST_PASSWORD=your-smtp-password
+DEFAULT_FROM_EMAIL=Fena Tulabe <no-reply@your-domain.com>
+PASSWORD_RESET_TIMEOUT=3600
+```
+
+> **Local testing:** with the console backend, submit the forgot-password form and read the reset
+> link straight from the `runserver` console output. In production, point `EMAIL_*` at a real SMTP
+> provider — Django does not send mail without it. The reset link uses the request's host, so it
+> automatically carries your real domain behind nginx (no extra setting needed).
+
+#### Brevo quick start (recommended — 300 free emails/day)
+
+1. Create a free account at [brevo.com](https://www.brevo.com) and confirm the verification email.
+2. **Verify a sender** (Brevo only sends from verified addresses):
+   * Quick option: **Senders, Domains & Dedicated IPs → Senders → Add sender**, then click the
+     confirmation link Brevo emails you. Use this address in `DEFAULT_FROM_EMAIL`.
+   * Later, verify the whole `fenatulabe.com` domain (DNS records Brevo shows you) and switch
+     `DEFAULT_FROM_EMAIL` to `Fena Tulabe <no-reply@fenatulabe.com>`.
+3. **Create an SMTP key**: **SMTP & API → SMTP → Create a new SMTP key** (shown once, starts with
+   `xsmtpsib-`). This key is the `EMAIL_HOST_PASSWORD`. Note: SMTP keys (`xsmtpsib-...`) are
+   different from Brevo HTTP API keys (`xkeysib-...`) — you need the SMTP one.
+4. Set in `.env`:
+
+```dotenv
+EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend
+EMAIL_HOST=smtp-relay.brevo.com
+EMAIL_PORT=587
+EMAIL_USE_TLS=True
+EMAIL_HOST_USER=<SMTP login from SMTP & API → SMTP, e.g. xxxxxxx@smtp-brevo.com>
+EMAIL_HOST_PASSWORD=<xsmtpsib-... key>
+DEFAULT_FROM_EMAIL=Fena Tulabe <your verified sender>
+```
+
+> **The `EMAIL_HOST_USER` is NOT your Brevo account email.** Brevo shows a dedicated SMTP login
+> (format `xxxxxxx@smtp-brevo.com`) at **SMTP & API → SMTP → "Login"**. Using your account email
+> as the username fails with `535 Authentication failed` even when the key is correct.
+
+Test with `python manage.py shell -c "from django.core.mail import send_mail; send_mail('Fena Tulabe SMTP test', 'It works.', None, ['your-inbox@example.com'])"`.
+
+**Brevo SMTP error codes:**
+
+| Error | Meaning | Fix |
+| --- | --- | --- |
+| `535 Authentication failed` | Wrong SMTP login and/or key | Copy the exact `Login` value and an active key from **SMTP & API → SMTP** |
+| `525 Unauthorized IP address` | "Blocking unauthorized IP addresses" is active for SMTP keys | **Security → Authorized IPs**: add your IP, or **Deactivate for SMTP keys** |
+
+For local dev, deactivating the IP block is easiest (home IPs change). On the production VPS,
+re-enable it and whitelist the server's static IP — a leaked key then can't be used elsewhere.
+
+---
+
+## 16. Payments with Pesapal
+
+Fena Tulabe sells access, not individual titles. Every title is behind a plan; brand-new accounts
+get a free trial (`TRIAL_DAYS`, default 7) and the catalogue stays browsable afterwards — only the
+player URL and the detail/watch endpoints are gated.
+
+### 16.1 How it works
+
+```
+Visitor signs up ──> Subscription (status=trialing, 7 days) ──> can watch
+                    │
+Plans page ─────────┴─> POST /api/billing/checkout/ ──> Pesapal SubmitOrderRequest
+                                                         │
+                          redirect_url <────────────────┘  (hosted checkout: M-Pesa,
+                                 │                          Airtel Money, cards)
+                                 v
+                          payer approves ──> Pesapal calls /api/billing/ipn/  (server-to-server)
+                                 │        └─> browser returns to payment-return.html
+                                 v
+                          GET /api/billing/verify/ ──> Pesapal GetTransactionStatus
+                                 │
+                    payment_status_code == 1 ──> Payment(status=complete).grant_access()
+                                                 └─> Subscription(status=active, +N days)
+```
+
+Key points:
+
+* **The IPN is never trusted on its own.** Both the webhook and the browser callback re-ask Pesapal
+  for `GetTransactionStatus` before anything is granted, so a forged request can't buy access.
+* **Renewals stack.** A new term starts at `max(now, latest expiry)`, so paying early never loses days.
+* **One trial per account, ever.** `billing.start_trial()` refuses if the user already has any
+  `Subscription` row, including an expired trial.
+* Sandbox (`cybqa.pesapal.com`) and live (`pay.pesapal.com`) use **different keys and a different
+  `ipn_id`**. `PESAPAL_ENV` picks the host.
+
+| `payment_status_code` | Meaning | Our `Payment.status` |
+| --- | --- | --- |
+| 0 | Invalid | failed |
+| 1 | Completed | complete → grants access |
+| 2 | Failed | failed |
+| 3 | Reversed | reversed |
+| 200 | Processing | pending |
+
+### 16.2 `.env` on the server
+
+```dotenv
+PESAPAL_ENV=sandbox          # or: live
+PESAPAL_CONSUMER_KEY=...     # dashboard.pesapal.com -> Settings -> API Keys
+PESAPAL_CONSUMER_SECRET=...
+PESAPAL_IPN_ID=...           # printed by the command in 16.3
+TRIAL_DAYS=7                 # 0 disables the trial
+```
+
+Then create the plans once (they stay editable — prices, durations, perks — in Django Admin under
+**Billing → Plans**):
+
+```bash
+python manage.py seed_plans
+```
+
+Defaults: Weekly $1.99/7d · Monthly $4.99/30d · 6 Months $24.99/180d · Yearly $44.99/365d.
+
+### 16.3 Register the IPN URL (once per environment)
+
+Pesapal must be able to reach the webhook from the internet, so it needs a **public HTTPS** URL.
+
+On the VPS:
+
+```bash
+python manage.py pesapal_register_ipn https://fenatulabe.com/api/billing/ipn/
+```
+
+For local testing, expose port 8000 with a tunnel first (the same one used for the Bunny webhook):
+
+```bash
+devtunnel host -p 8000 --allow-anonymous     # or: cloudflared tunnel --url http://localhost:8000
+python manage.py pesapal_register_ipn https://<your-tunnel-host>/api/billing/ipn/
+```
+
+The command prints `PESAPAL_IPN_ID=...` — paste that value into `.env` and restart the server.
+Registering is a one-time setup; you only repeat it when the public URL or the environment changes.
+
+### 16.4 Sandbox test
+
+**Automated (offline, no Pesapal account needed):** `python manage.py test catalog` runs the whole
+billing flow against mocked Pesapal HTTP — token caching, order submission, status codes, the
+checkout/verify/IPN endpoints, trial and renewal stacking, the paywall, and the admin re-check
+action. Run this after any change to `pesapal.py`, `billing.py`, or the billing views.
+
+**Manual (real sandbox):**
+
+1. `PESAPAL_ENV=sandbox` + sandbox consumer key/secret + the sandbox `ipn_id`.
+2. Sign up a fresh account → you should be able to watch immediately (7-day trial).
+3. **Plans** → *Choose Monthly* → you land on Pesapal's hosted checkout.
+4. Pay with their sandbox test credentials (see their "Simulate a payment" docs — sandbox cards and
+   a sandbox M-Pesa number).
+5. Pesapal redirects the browser to `payment-return.html`, which calls `/api/billing/verify/`.
+   You should see "Payment received" and the banner on **Plans** now shows the paid expiry date.
+6. Confirm in Django Admin → **Billing → Payments** that the row is `Complete` and a matching
+   **Subscription** exists. If Pesapal was slow, select the payment and run the
+   *Re-check status with Pesapal* action.
+
+### 16.5 Going live
+
+1. Complete Pesapal's merchant onboarding and get **live** API keys.
+2. Set `PESAPAL_ENV=live`, swap in the live key/secret.
+3. Re-run `pesapal_register_ipn` against your real domain and put the new `PESAPAL_IPN_ID` in `.env`.
+4. Restart the server, then make one small real purchase to confirm end to end.
+
+### 16.6 Troubleshooting
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `Set PESAPAL_CONSUMER_KEY and PESAPAL_CONSUMER_SECRET…` | Keys missing from `.env` | Fill them in and restart `runserver`/gunicorn |
+| `Set PESAPAL_IPN_ID in .env` | IPN never registered | Run `pesapal_register_ipn` (§16.3) |
+| `Pesapal auth failed: 401` | Sandbox key used against live (or vice versa) | Match `PESAPAL_ENV` to the keys |
+| Checkout opens but no access is granted | IPN URL unreachable, and the browser callback was closed early | Admin → Payments → *Re-check status with Pesapal* |
+| Plans page says "No plans are on sale yet" | Nothing seeded | `python manage.py seed_plans` |
+| A user got two trials | Manual `Subscription` row was added in Admin | `start_trial()` only skips when a row already exists |
+
+---
+
+## 17. The `.env` file
+
+All configuration is read from a single `.env` file in the project root (next to `manage.py`).
+`config/settings.py` loads it automatically with `python-dotenv` (line 8), so every variable
+below can also be set as a real environment variable (useful on the production server).
+
+### 17.1 Create it
+
+```bash
+# Linux / macOS / Git Bash
+touch .env
+
+# Windows PowerShell
+New-Item .env
+```
+
+Then paste the template from §17.2. Save as UTF-8 without BOM.
+
+Generate a fresh `SECRET_KEY` for the machine:
+
+```bash
+python -c "from django.core.management.utils import get_random_secret_key; print(get_random_secret_key())"
+```
+
+`.env` is listed in `.gitignore` — never commit it, and never reuse the dev key in production.
+
+### 17.2 Full template (all supported variables)
+
+```dotenv
+# --- Django core ---
+SECRET_KEY='paste-a-generated-key-here'
+DEBUG=True
+ALLOWED_HOSTS=127.0.0.1,localhost
+CSRF_TRUSTED_ORIGINS=
+
+# --- Email (password reset, README §15) ---
+EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend
+EMAIL_HOST=smtp.gmail.com
+EMAIL_PORT=587
+EMAIL_USE_TLS=True
+EMAIL_HOST_USER=
+EMAIL_HOST_PASSWORD=
+DEFAULT_FROM_EMAIL='Fena Tulabe <no-reply@fenatulabe.com>'
+PASSWORD_RESET_TIMEOUT=3600
+
+# --- Bunny Stream (README §3-§5) ---
+BUNNY_LIBRARY_ID=
+BUNNY_API_KEY=
+BUNNY_CDN_HOSTNAME=
+BUNNY_WEBHOOK_SECRET=
+
+# --- Pesapal billing (README §16) ---
+PESAPAL_ENV=sandbox
+PESAPAL_CONSUMER_KEY=
+PESAPAL_CONSUMER_SECRET=
+PESAPAL_IPN_ID=
+
+# --- Access rules ---
+TRIAL_DAYS=7
+
+# --- Production only (ignored while DEBUG=True) ---
+SECURE_SSL_REDIRECT=True
+```
+
+### 17.3 What each variable does
+
+| Variable | Required | Default | Purpose / where to get it |
+| --- | --- | --- | --- |
+| `SECRET_KEY` | Yes (production) | `dev-only-change-me` | Django signing key. Generate a new one per environment |
+| `DEBUG` | No | `True` | `False` in production. Enables secure cookies + HSTS when off |
+| `ALLOWED_HOSTS` | Yes (production) | `127.0.0.1,localhost` | Comma-separated hostnames, e.g. `fenatulabe.com,www.fenatulabe.com` |
+| `CSRF_TRUSTED_ORIGINS` | Yes (production) | empty | Full origins incl. scheme, e.g. `https://fenatulabe.com` |
+| `EMAIL_BACKEND` | No | console backend | Local dev prints reset links to the terminal |
+| `EMAIL_HOST` / `EMAIL_PORT` / `EMAIL_USE_TLS` | No | `localhost` / `587` / `True` | SMTP server for real password-reset emails |
+| `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | No | empty | SMTP credentials (use an app password, not your login) |
+| `DEFAULT_FROM_EMAIL` | No | `Fena Tulabe <no-reply@fenatulabe.demo>` | Sender address on outgoing mail |
+| `PASSWORD_RESET_TIMEOUT` | No | `3600` | Reset-link lifetime in seconds |
+| `BUNNY_LIBRARY_ID` | Yes (admin uploads) | empty | Bunny dashboard → Stream → library → API |
+| `BUNNY_API_KEY` | Yes (admin uploads) | empty | Bunny Stream `AccessKey` for the same library |
+| `BUNNY_CDN_HOSTNAME` | No | empty | Pull-zone hostname; reserved for future direct MP4 URLs |
+| `BUNNY_WEBHOOK_SECRET` | Yes (production) | empty | Shared secret checked by `/api/bunny/webhook/` (§8) |
+| `PESAPAL_ENV` | No | `sandbox` | `sandbox` (cybqa.pesapal.com) or `live` (pay.pesapal.com) |
+| `PESAPAL_CONSUMER_KEY` | Yes (payments) | empty | Pesapal dashboard → Settings → API Keys |
+| `PESAPAL_CONSUMER_SECRET` | Yes (payments) | empty | Same dashboard; differs between sandbox and live |
+| `PESAPAL_IPN_ID` | Yes (payments) | empty | Printed by `python manage.py pesapal_register_ipn <https-url>` (§16.3) |
+| `TRIAL_DAYS` | No | `7` | Free-trial length granted at signup; `0` disables it |
+| `SECURE_SSL_REDIRECT` | No | `True` | Only applied when `DEBUG=False`; set `False` only for plain-HTTP testing |
+
+### 17.4 Rules of thumb
+
+- **Restart the server after editing `.env`** — values are read once at startup.
+- Sandbox and live Pesapal keys are **not interchangeable**; switching `PESAPAL_ENV` requires
+  swapping the key, secret, and `PESAPAL_IPN_ID` together, then re-registering the IPN.
+- Production checklist: new `SECRET_KEY`, `DEBUG=False`, real `ALLOWED_HOSTS`,
+  `CSRF_TRUSTED_ORIGINS`, SMTP credentials, and the live Bunny/Pesapal values.
+- Check that it loads: `python manage.py check` (prints systems check results, no env errors).
+
+

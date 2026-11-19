@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+
+{% block title %}Become a VJ | Fena Tulabe{% endblock %}
+{% block page %}become-a-vj{% endblock %}
+
+{% block content %}
+<div class="page">
+    <h1 class="page-title">Become a VJ</h1>
+    <p class="page-sub">Translate, narrate, and publish films for Fena Tulabe viewers. Applications are reviewed before your profile goes live.</p>
+    <div class="vj-form-card">
+        <div id="vjStatus"></div>
+        <form id="vjForm">
+            <div class="form-row">
+                <label for="vjName">Display name</label>
+                <input id="vjName" name="name" required maxlength="120">
+            </div>
+            <div class="form-row">
+                <label for="vjLocation">Location</label>
+                <input id="vjLocation" name="location" maxlength="120" placeholder="Kampala">
+            </div>
+            <div class="form-row">
+                <label for="vjLanguages">Languages</label>
+                <input id="vjLanguages" name="languages" required placeholder="Luganda, English">
+                <p class="form-help">Separate languages with commas.</p>
+            </div>
+            <div class="form-row">
+                <label for="vjBio">About you</label>
+                <textarea id="vjBio" name="bio" maxlength="2000" placeholder="What kind of films do you voice?"></textarea>
+            </div>
+            <div class="form-row">
+                <label for="vjPhoto">Photo URL</label>
+                <input id="vjPhoto" name="photo" type="url" maxlength="200" placeholder="https://...">
+                <p class="form-help">Optional. You can also send a photo to the Fena Tulabe team.</p>
+            </div>
+            <div class="form-error" id="vjMsg"></div>
+            <button class="btn" type="submit">Submit application</button>
+        </form>
+    </div>
+</div>
+{% endblock %}

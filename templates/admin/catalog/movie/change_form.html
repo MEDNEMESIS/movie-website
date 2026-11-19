@@ -1,0 +1,13 @@
+{% extends "admin/change_form.html" %}
+
+{% block extrahead %}
+{{ block.super }}
+<script id="bunny-upload-config" type="application/json">{
+  "createUrl": "{% url 'admin:catalog_movie_bunny_create_video' %}",
+  "attachUrl": "{% url 'admin:catalog_movie_bunny_attach' %}",
+  "statusUrl": "{% url 'admin:catalog_movie_bunny_status' %}",
+  "moviePk": {{ original.pk|default:"null" }},
+  "initialStatus": {{ original.stream_status|default:"9" }},
+  "hasVideo": {{ original.bunny_video_id|yesno:"true,false" }}
+}</script>
+{% endblock %}
