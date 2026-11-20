@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib.sessions.backends.base import UpdateError
 from django.contrib.sessions.exceptions import SessionInterrupted
 from django.contrib.sessions.middleware import SessionMiddleware
+from django.contrib.sessions.models import Session
 from django.db import DatabaseError
 from django.utils import timezone
 from django.utils.cache import patch_vary_headers
@@ -112,6 +113,32 @@ class SplitAdminSessionMiddleware(SessionMiddleware):
         return response
 
 
+def enforce_device_limit(user, current_key):
+    """Keep an account inside its signed-in device allowance.
+
+    Sessions above the limit are ended oldest-first, so signing in on one more
+    device quietly signs out the device that has gone unused the longest.
+    The device making the current request is never the one revoked.
+    """
+    limit = getattr(settings, "MAX_SIGNED_IN_DEVICES", 5)
+    if limit <= 0:
+        return []
+    valid_keys = Session.objects.filter(expire_date__gt=timezone.now()).values_list("session_key", flat=True)
+    devices = list(user.devices.filter(session_key__in=valid_keys).order_by("last_seen"))
+    overflow = len(devices) - limit
+    revoked = []
+    for device in devices:
+        if overflow <= 0:
+            break
+        if device.session_key == current_key:
+            continue
+        Session.objects.filter(session_key=device.session_key).delete()
+        device.delete()
+        revoked.append(device.name or "Unknown device")
+        overflow -= 1
+    return revoked
+
+
 class DeviceSessionMiddleware:
     """Remember which browsers and phones an account is signed in on."""
 
@@ -165,3 +192,7 @@ class DeviceSessionMiddleware:
                 device.save(update_fields=fields)
 
         UserDevice.objects.filter(user=user, last_seen__lt=now - timedelta(days=90)).delete()
+
+        # A fresh session is a new device; trim the account back to its limit.
+        if created:
+            enforce_device_limit(user, session.session_key)

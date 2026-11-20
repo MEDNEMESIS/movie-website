@@ -988,6 +988,12 @@ body.is-scrolling .card:hover .card-cta {
   color: #9a9a9a;
 }
 
+/* Signed-out pages render no sidebar, so content and footer take the full width. */
+body.no-sidebar .content-container,
+body.no-sidebar .site-footer {
+  margin-left: 0;
+}
+
 .footer-grid {
   display: grid;
   grid-template-columns: 2.2fr 1fr 1fr 1fr;
@@ -1148,7 +1154,7 @@ body.light-mode .footer-top-btn {
   place-items: center;
   padding: 40px 16px;
   background:
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.72), #151515),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.55), rgba(21, 21, 21, 0.88)),
     url("https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1600&q=80")
       center/cover;
 }
@@ -1574,6 +1580,13 @@ body.light-mode .footer-top-btn {
   background-color: white;
 }
 
+/* Ghost buttons sit on the white bar in light mode, so the lime text needs
+   to darken to stay legible. */
+.navbar-container.light .btn.ghost {
+  border-color: #2f7d00;
+  color: #2f7d00;
+}
+
 .sidebar.light {
   background: rgba(255, 255, 255, 0.97);
   border-color: #e4e4e4;
@@ -1652,7 +1665,7 @@ body.light-mode .footer-top-btn {
 
 body.light-mode .auth-wrap {
   background:
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.86), #f4f4f4),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.5), rgba(244, 244, 244, 0.86)),
     url("https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1600&q=80")
       center/cover;
 }
@@ -2731,8 +2744,13 @@ body.light-mode .vj-hero {
     padding: 36px 20px 20px;
   }
 
-  .footer-grid {
-    gap: 24px;
+  body:not(.landing-body) .footer-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 22px 18px;
+  }
+
+  body:not(.landing-body) .footer-brand {
+    grid-column: 1 / -1;
   }
 
   .footer-bottom {
@@ -2750,7 +2768,7 @@ body.light-mode .vj-hero {
 
 @media only screen and (max-width: 768px) {
   /* Keep page content and the footer clear of the fixed bar. */
-  body:not(.auth-body) {
+  body.has-bottomnav:not(.auth-body):not(.landing-body) {
     padding-bottom: calc(56px + env(safe-area-inset-bottom));
   }
 
@@ -2847,5 +2865,892 @@ body.light-mode .vj-hero {
 
   body[data-page="watch"] {
     padding-bottom: 0;
+  }
+}
+
+/* --- Public landing page (signed-out home) --- */
+
+.landing-body .content-container,
+.landing-body .site-footer {
+  margin-left: 0;
+}
+
+/* No sidebar on this page, so the bar does not need room for its toggle. */
+.landing-body .navbar-container {
+  padding-left: 28px;
+}
+
+/* The signed-out bar carries section links instead of the app menu. */
+.landing-body .navbar-container .menu-list {
+  display: flex;
+}
+
+.landing-hero {
+  position: relative;
+  padding: 72px 0 56px;
+  /* Full-width band so the glow fades at the viewport, never mid-page. */
+  background: radial-gradient(circle at 76% 18%, rgba(77, 191, 0, 0.16), transparent 42%);
+}
+
+.landing-hero-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 0.98fr);
+  align-items: center;
+  gap: 56px;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0 48px;
+}
+
+.landing-hero-copy {
+  position: relative;
+  z-index: 1;
+}
+
+.landing-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(77, 191, 0, 0.35);
+  background: rgba(77, 191, 0, 0.12);
+  color: #8ee94c;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.landing-hero-copy h1 {
+  font-family: "Sen", sans-serif;
+  font-size: clamp(34px, 4.6vw, 56px);
+  line-height: 1.05;
+  letter-spacing: -1px;
+  margin: 16px 0 18px;
+}
+
+.landing-lede {
+  color: #b3b3b3;
+  font-size: 17px;
+  line-height: 1.65;
+  max-width: 540px;
+}
+
+.landing-cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+
+.landing-btn-lg {
+  padding: 13px 22px;
+  font-size: 15px;
+  border-radius: 12px;
+}
+
+.landing-trust {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  list-style: none;
+  padding: 0;
+  margin: 26px 0 0;
+  color: #9a9a9a;
+  font-size: 13px;
+}
+
+.landing-trust i {
+  color: #4dbf00;
+  margin-right: 6px;
+}
+
+.landing-hero-art {
+  position: relative;
+  aspect-ratio: 10 / 8;
+  min-height: 320px;
+  transition: transform 0.4s ease-out;
+}
+
+/* The outer still holds the position and tilt; the inner card carries the
+   float animation so a hover lift can scale it without fighting the keyframes. */
+.landing-still {
+  position: absolute;
+  animation: stillIn 0.7s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+.landing-still-card {
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid #333;
+  background: #111;
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.6);
+  animation: stillFloat 8s ease-in-out infinite;
+  transition: scale 0.35s ease, box-shadow 0.35s ease;
+  will-change: translate;
+}
+
+.landing-still img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.landing-still.s1 {
+  width: 64%;
+  aspect-ratio: 16 / 9;
+  top: 0;
+  left: 0;
+  transform: rotate(-5deg);
+  z-index: 2;
+  animation-delay: 0.18s;
+}
+
+.landing-still.s2 {
+  width: 60%;
+  aspect-ratio: 16 / 9;
+  bottom: 14%;
+  right: 0;
+  transform: rotate(3deg);
+  z-index: 3;
+  animation-delay: 0.32s;
+}
+
+.landing-still.s3 {
+  width: 52%;
+  aspect-ratio: 16 / 9;
+  bottom: 2%;
+  left: 6%;
+  transform: rotate(-2deg);
+  z-index: 1;
+  animation-delay: 0.05s;
+}
+
+/* Slight desynchronised bobbing so the stack feels alive, not mechanical. */
+.landing-still.s1 .landing-still-card {
+  animation-duration: 7.5s;
+  animation-delay: -1.5s;
+}
+
+.landing-still.s2 .landing-still-card {
+  animation-duration: 9s;
+  animation-delay: -4s;
+}
+
+.landing-still.s3 .landing-still-card {
+  animation-duration: 8.5s;
+  animation-delay: -6s;
+}
+
+/* Holding still while the pointer is over the stack makes a card easy to
+   inspect and to click through to the rest of the page. */
+.landing-hero-art:hover .landing-still-card {
+  animation-play-state: paused;
+}
+
+.landing-still:hover {
+  z-index: 5;
+}
+
+.landing-still:hover .landing-still-card {
+  scale: 1.05;
+  box-shadow: 0 34px 74px rgba(0, 0, 0, 0.65);
+}
+
+@keyframes stillIn {
+  from {
+    opacity: 0;
+    translate: 0 46px;
+    scale: 0.94;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+
+@keyframes stillFloat {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+  50% {
+    translate: 0 -8px;
+  }
+}
+
+@keyframes playPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  70%,
+  100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+.landing-play-card {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px 10px 10px;
+  border-radius: 999px;
+  background: rgba(12, 12, 12, 0.92);
+  border: 1px solid #333;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+  /* Sits on a dark chip in both themes, so it keeps light text in light mode. */
+  color: #fff;
+  animation: stillIn 0.7s 0.55s cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+.landing-play {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #4dbf00;
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  flex: 0 0 auto;
+}
+
+/* Soft halo so the play affordance reads as "ready to watch". */
+.landing-play::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(77, 191, 0, 0.55);
+  animation: playPulse 2.8s ease-out infinite;
+  pointer-events: none;
+}
+
+.landing-play-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.landing-play-text strong {
+  font-size: 13px;
+}
+
+.landing-play-text span {
+  font-size: 11px;
+  color: #9a9a9a;
+}
+
+.landing-section {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 40px 48px;
+}
+
+.landing-section-head {
+  max-width: 640px;
+  margin-bottom: 22px;
+}
+
+.landing-kicker {
+  display: block;
+  color: #4dbf00;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+}
+
+.landing-section h2 {
+  font-family: "Sen", sans-serif;
+  font-size: clamp(26px, 3vw, 36px);
+  letter-spacing: -0.5px;
+  margin-bottom: 10px;
+}
+
+.landing-section-head p,
+.landing-section-sub {
+  color: #aaa;
+  line-height: 1.6;
+}
+
+.landing-features {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media only screen and (min-width: 981px) {
+  .landing-features {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.landing-feature {
+  background: #1b1b1b;
+  border: 1px solid #2a2a2a;
+  border-radius: 16px;
+  padding: 18px;
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.landing-feature:hover {
+  transform: translateY(-3px);
+  border-color: #3d3d3d;
+}
+
+.landing-feature-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  background: rgba(77, 191, 0, 0.14);
+  color: #8ee94c;
+  font-size: 16px;
+  margin-bottom: 12px;
+}
+
+.landing-feature h3 {
+  font-family: "Sen", sans-serif;
+  font-size: 17px;
+  margin-bottom: 6px;
+}
+
+.landing-feature p {
+  color: #aaa;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.landing-quickstart {
+  margin-top: 20px;
+  padding: 18px 24px;
+  background: #181818;
+  border: 1px solid #2a2a2a;
+  border-radius: 16px;
+}
+
+.landing-quickstart .landing-kicker {
+  margin-bottom: 12px;
+}
+
+.landing-steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.landing-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.landing-steps li + li {
+  border-left: 1px solid #262626;
+  padding-left: 20px;
+}
+
+.landing-step-num {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+  border: 1px solid rgba(77, 191, 0, 0.5);
+  color: #8ee94c;
+  font-family: "Sen", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.landing-steps h3 {
+  font-family: "Sen", sans-serif;
+  font-size: 15px;
+  margin-bottom: 3px;
+}
+
+.landing-steps p {
+  color: #9a9a9a;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.landing-plans-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+  margin-bottom: 26px;
+}
+
+.landing-plans-head > div {
+  max-width: 640px;
+}
+
+.landing-inline-link {
+  color: #8ee94c;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.landing-inline-link i {
+  margin-left: 6px;
+  font-size: 12px;
+}
+
+.landing-plans {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media only screen and (min-width: 981px) {
+  .landing-plans {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.landing-plans .plan {
+  display: flex;
+  flex-direction: column;
+}
+
+.landing-plans .plan ul {
+  flex: 1;
+}
+
+.landing-note {
+  margin-top: 18px;
+  color: #9a9a9a;
+  font-size: 13px;
+}
+
+.landing-note i {
+  color: #4dbf00;
+  margin-right: 6px;
+}
+
+.landing-swipe-hint {
+  display: none;
+  margin: 10px 0 0;
+  color: #8ee94c;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.landing-swipe-hint i {
+  margin-left: 4px;
+}
+
+.landing-faq {
+  display: grid;
+  gap: 10px;
+  max-width: 900px;
+}
+
+@media only screen and (min-width: 981px) {
+  .landing-faq {
+    max-width: none;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  /* An odd last question takes the full row instead of leaving a gap. */
+  .landing-faq details:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+.landing-faq details {
+  background: #1b1b1b;
+  border: 1px solid #2a2a2a;
+  border-radius: 12px;
+  padding: 16px 18px;
+}
+
+.landing-faq summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+}
+
+.landing-faq summary::-webkit-details-marker {
+  display: none;
+}
+
+.landing-faq summary i {
+  color: #4dbf00;
+  font-size: 12px;
+  transition: transform 0.2s ease;
+}
+
+.landing-faq details[open] summary i {
+  transform: rotate(45deg);
+}
+
+.landing-faq p {
+  color: #aaa;
+  line-height: 1.65;
+  margin-top: 12px;
+}
+
+.landing-final {
+  max-width: 1240px;
+  margin: 8px auto 56px;
+  padding: 32px 40px;
+  border-radius: 20px;
+  border: 1px solid rgba(77, 191, 0, 0.3);
+  background:
+    radial-gradient(circle at 12% 20%, rgba(77, 191, 0, 0.16), transparent 55%),
+    #121212;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+
+.landing-final-copy h2 {
+  font-family: "Sen", sans-serif;
+  font-size: clamp(22px, 2.4vw, 30px);
+  letter-spacing: -0.4px;
+  margin-bottom: 6px;
+}
+
+.landing-final p {
+  color: #aaa;
+  margin: 0;
+}
+
+.landing-final .landing-cta {
+  margin-top: 0;
+}
+
+body.light-mode .landing-eyebrow {
+  color: #2f7d00;
+  border-color: rgba(77, 191, 0, 0.45);
+}
+
+body.light-mode .landing-kicker,
+body.light-mode .landing-swipe-hint,
+body.light-mode .landing-step-num,
+body.light-mode .landing-faq summary i {
+  color: #2f7d00;
+}
+
+body.light-mode .landing-step-num {
+  border-color: rgba(47, 125, 0, 0.45);
+}
+
+body.light-mode .landing-feature-icon {
+  color: #2f8a00;
+  background: rgba(77, 191, 0, 0.12);
+}
+
+body.light-mode .landing-lede,
+body.light-mode .landing-trust,
+body.light-mode .landing-section-head p,
+body.light-mode .landing-section-sub,
+body.light-mode .landing-feature p,
+body.light-mode .landing-steps p,
+body.light-mode .landing-faq p,
+body.light-mode .landing-note,
+body.light-mode .landing-final p {
+  color: #555;
+}
+
+body.light-mode .landing-feature,
+body.light-mode .landing-quickstart,
+body.light-mode .landing-faq details {
+  background: #fff;
+  border-color: #e2e2e2;
+}
+
+body.light-mode .landing-feature:hover {
+  border-color: #cfcfcf;
+}
+
+body.light-mode .landing-steps li + li {
+  border-color: #e8e8e8;
+}
+
+body.light-mode .landing-steps h3 {
+  color: #1a1a1a;
+}
+
+body.light-mode .landing-still-card {
+  border-color: #ddd;
+  box-shadow: 0 24px 50px rgba(0, 0, 0, 0.18);
+}
+
+body.light-mode .landing-still:hover .landing-still-card {
+  box-shadow: 0 30px 62px rgba(0, 0, 0, 0.24);
+}
+
+body.light-mode .landing-inline-link {
+  color: #2f8a00;
+}
+
+body.light-mode .landing-final {
+  background:
+    radial-gradient(circle at 12% 20%, rgba(77, 191, 0, 0.14), transparent 55%),
+    #fff;
+  border-color: rgba(77, 191, 0, 0.35);
+}
+
+@media only screen and (max-width: 980px) {
+  .landing-hero {
+    padding: 48px 0 40px;
+  }
+
+  .landing-hero-inner {
+    grid-template-columns: 1fr;
+    gap: 40px;
+    padding: 0 28px;
+  }
+
+  .landing-hero-art {
+    aspect-ratio: 16 / 10;
+    max-width: 640px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .landing-section {
+    padding: 44px 28px;
+  }
+
+  .landing-steps {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .landing-steps li + li {
+    border-left: 0;
+    padding-left: 0;
+  }
+
+  .landing-final {
+    margin: 8px 20px 48px;
+    padding: 28px 28px;
+  }
+}
+
+@media only screen and (max-width: 640px) {
+  .landing-hero {
+    padding: 32px 0 28px;
+    background: radial-gradient(circle at 70% 8%, rgba(77, 191, 0, 0.16), transparent 48%);
+  }
+
+  .landing-hero-inner {
+    padding: 0 18px;
+    gap: 32px;
+  }
+
+  .landing-hero-copy h1 {
+    font-size: 34px;
+    letter-spacing: -0.6px;
+  }
+
+  .landing-lede {
+    font-size: 15px;
+  }
+
+  .landing-cta {
+    gap: 10px;
+    margin-top: 22px;
+  }
+
+  .landing-btn-lg {
+    width: 100%;
+  }
+
+  .landing-trust {
+    gap: 6px 16px;
+    margin-top: 20px;
+  }
+
+  .landing-hero-art {
+    aspect-ratio: 16 / 12;
+    min-height: 0;
+  }
+
+  .landing-play-card {
+    left: auto;
+    right: 0;
+    bottom: 2%;
+    padding: 8px 14px 8px 8px;
+  }
+
+  .landing-play {
+    width: 30px;
+    height: 30px;
+    font-size: 10px;
+  }
+
+  .landing-section {
+    padding: 36px 18px;
+  }
+
+  .landing-features {
+    grid-template-columns: 1fr;
+  }
+
+  .landing-section-head {
+    margin-bottom: 22px;
+  }
+
+  .landing-feature {
+    padding: 18px;
+  }
+
+  .landing-quickstart {
+    padding: 16px 18px;
+  }
+
+  .landing-plans {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 84%;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+    padding-bottom: 4px;
+  }
+
+  .landing-plans::-webkit-scrollbar {
+    display: none;
+  }
+
+  .landing-plans .plan {
+    scroll-snap-align: start;
+  }
+
+  .landing-swipe-hint {
+    display: block;
+  }
+
+  body.landing-body .site-footer {
+    padding: 30px 18px 18px;
+  }
+
+  body.landing-body .footer-grid {
+    gap: 20px;
+  }
+
+  body.landing-body .footer-brand p {
+    margin: 8px 0 12px;
+  }
+
+  body.landing-body .footer-col {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 18px;
+  }
+
+  body.landing-body .footer-col h4 {
+    width: 100%;
+    margin-bottom: 4px;
+  }
+
+  body.landing-body .footer-col a {
+    margin-bottom: 0;
+  }
+
+  .landing-final {
+    margin: 4px 12px 40px;
+    padding: 24px 20px;
+    border-radius: 18px;
+  }
+}
+
+/* Very small phones: keep the bar (logo, auth buttons, theme switch) on one line. */
+@media only screen and (max-width: 400px) {
+  body.landing-body .navbar-container {
+    padding: 0 8px 0 12px;
+    gap: 6px;
+  }
+
+  body.landing-body .logo {
+    font-size: 17px;
+  }
+
+  body.landing-body .auth-links {
+    gap: 6px;
+  }
+
+  body.landing-body .auth-links .btn-sm {
+    padding: 7px 9px;
+    font-size: 12px;
+  }
+
+  body.landing-body .toggle {
+    width: 36px;
+    height: 18px;
+  }
+
+  body.landing-body .toggle-ball {
+    width: 16px;
+    height: 16px;
+  }
+}
+
+/* On tiny phones the auth bar keeps one icon button plus the switch. */
+@media only screen and (max-width: 400px) {
+  .auth-body .navbar-container {
+    padding: 0 8px 0 12px;
+    gap: 6px;
+  }
+
+  .auth-body .auth-links {
+    gap: 6px;
+  }
+
+  .auth-body .auth-links .btn-sm {
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+}
+
+@media only screen and (max-width: 340px) {
+  .auth-body .auth-home .auth-home-text {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-still,
+  .landing-still-card,
+  .landing-play-card,
+  .landing-play::after {
+    animation: none;
+  }
+
+  .landing-still-card,
+  .landing-hero-art {
+    transition: none;
   }
 }

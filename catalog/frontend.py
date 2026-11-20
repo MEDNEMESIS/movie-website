@@ -1,11 +1,12 @@
 from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
 from django.http import Http404
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 PAGES = {
     "index",
+    "landing",
     "movies",
     "series",
     "popular",
@@ -29,8 +30,19 @@ PAGES = {
 }
 
 # Reachable without an account. The two password-reset pages must stay public so a
-# logged-out user can recover access; login/signup are the entry points.
-PUBLIC_PAGES = {"login", "signup", "forgot-password", "reset-password"}
+# logged-out user can recover access; login/signup are the entry points. The
+# marketing pages are public so a visitor can see what the service is before
+# signing up, and the landing page replaces the catalog on the home URL.
+PUBLIC_PAGES = {
+    "login",
+    "signup",
+    "forgot-password",
+    "reset-password",
+    "landing",
+    "about",
+    "contact",
+    "plans",
+}
 
 
 @ensure_csrf_cookie
@@ -38,6 +50,11 @@ def serve_frontend(request, page="index.html"):
     name = page[:-5] if page.endswith(".html") else page
     if name not in PAGES:
         raise Http404()
-    if name not in PUBLIC_PAGES and not request.user.is_authenticated:
+    authed = request.user.is_authenticated
+    if name == "index" and not authed:
+        return render(request, "landing.html")
+    if name == "landing" and authed:
+        return redirect("/index.html")
+    if name not in PUBLIC_PAGES and not authed:
         return redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
     return render(request, f"{name}.html")

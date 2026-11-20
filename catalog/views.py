@@ -21,6 +21,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
 
 from . import billing, bunny, pesapal
+from .middleware import enforce_device_limit
 from .models import (
     Episode,
     Movie,
@@ -332,6 +333,7 @@ def device_list(request):
     now = timezone.now()
     valid = list(Session.objects.filter(expire_date__gt=now).values_list("session_key", flat=True))
     request.user.devices.exclude(session_key__in=valid).delete()
+    enforce_device_limit(request.user, request.session.session_key)
     devices = request.user.devices.filter(session_key__in=valid)
     return JsonResponse(
         [device.to_api(request.session.session_key) for device in devices], safe=False

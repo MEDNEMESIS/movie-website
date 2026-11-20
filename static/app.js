@@ -382,6 +382,9 @@ function renderNavbar(page) {
     ["trends.html", "trends", "Trends"],
     ["plans.html", "plans", "Plans"],
   ];
+  // The auth screens already are the log-in/sign-up destination, so the bar
+  // offers the way back to the marketing page instead of duplicating them.
+  const isAuthPage = page === "login" || page === "signup";
   const auth = user
     ? `
       <span class="days-pill ${access.active ? "" : "expired"}" title="${access.plan} — ${access.label}">
@@ -404,6 +407,12 @@ function renderNavbar(page) {
           <button type="button" id="logoutBtn">Log out</button>
         </div>
       </div>`
+    : isAuthPage
+    ? `
+      <div class="auth-links">
+        <a class="btn ghost btn-sm auth-home" href="index.html" aria-label="Back to home" title="Back to home"><i class="fas fa-arrow-left"></i> <span class="auth-home-text">Back home</span></a>
+        <a class="btn btn-sm" href="${page === "signup" ? "login.html" : "signup.html"}">${page === "signup" ? "Log in" : "Sign up"}</a>
+      </div>`
     : `
       <div class="auth-links">
         <a class="btn ghost btn-sm" href="login.html">Log in</a>
@@ -416,12 +425,22 @@ function renderNavbar(page) {
       <button type="submit" aria-label="Search"><i class="fas fa-search"></i></button>
     </form>`;
 
+  // Signed-out visitors on the landing page get section links instead of the
+  // app menu, and the logo keeps them on the page instead of bouncing to login.
+  const marketingLinks = `
+    <ul class="menu-list landing-menu">
+      <li class="menu-list-item"><a href="#features">Features</a></li>
+      <li class="menu-list-item"><a href="#how">How it works</a></li>
+      <li class="menu-list-item"><a href="#plans">Plans</a></li>
+      <li class="menu-list-item"><a href="#faq">FAQ</a></li>
+    </ul>`;
+
   return `
     <div class="navbar">
       <div class="navbar-container">
         <button class="menu-toggle" id="menuToggle" aria-label="Open menu" aria-expanded="false" aria-controls="menuContainer"><i class="fas fa-bars"></i></button>
         <div class="logo-container">
-          <a href="${user ? "index.html" : "login.html"}"><h1 class="logo">fena <span>tulabe</span></h1></a>
+          <a href="${user || page === "landing" || isAuthPage ? "index.html" : "login.html"}"><h1 class="logo">fena <span>tulabe</span></h1></a>
         </div>
         <div class="menu-container" id="menuContainer">
           ${
@@ -434,6 +453,8 @@ function renderNavbar(page) {
               )
               .join("")}
           </ul>`
+              : page === "landing"
+              ? marketingLinks
               : ""
           }
           ${user ? searchForm : ""}
@@ -577,11 +598,16 @@ function bindChrome() {
   const menuToggle = document.getElementById("menuToggle");
   const menuContainer = document.getElementById("menuContainer");
   if (menuToggle && menuContainer) {
+    // Guests on app pages have no menu links, so the button would open nothing.
+    if (!menuContainer.children.length) menuToggle.style.display = "none";
     const setMenuOpen = (open) => {
       menuContainer.classList.toggle("open", open);
       menuToggle.setAttribute("aria-expanded", String(open));
     };
     menuToggle.addEventListener("click", () => setMenuOpen(!menuContainer.classList.contains("open")));
+    menuContainer.addEventListener("click", (e) => {
+      if (e.target.closest("a")) setMenuOpen(false);
+    });
     document.addEventListener("click", (e) => {
       if (!menuContainer.contains(e.target) && !menuToggle.contains(e.target)) {
         setMenuOpen(false);
@@ -1534,6 +1560,14 @@ async function startCheckout(code, btn) {
 
 function accessBannerMarkup() {
   const access = accessSummary();
+  if (!getSession()) {
+    return `
+      <div class="info-box access-box">
+        <i class="fas fa-info-circle"></i>
+        <span><strong>You're browsing as a guest.</strong> Create an account to choose a plan and start watching.
+          <a href="signup.html">Sign up</a></span>
+      </div>`;
+  }
   if (!access.active) {
     return `
       <div class="info-box access-box expired">
@@ -1592,6 +1626,56 @@ async function renderPlans() {
   grid.innerHTML = plans.map((plan) => planCard(plan, offer)).join("");
   grid.querySelectorAll("[data-plan]").forEach((btn) => {
     btn.addEventListener("click", () => startCheckout(btn.dataset.plan, btn));
+  });
+}
+
+async function renderLandingPlans() {
+  const grid = document.getElementById("landingPlans");
+  if (!grid) return;
+  let plans = [];
+  try {
+    const res = await apiFetch("/billing/plans/");
+    plans = res.ok ? await res.json() : [];
+  } catch (error) {
+    console.warn("Could not load plans.", error);
+  }
+  if (!plans.length) {
+    grid.innerHTML = `<p class="muted">Plans are being updated. <a class="landing-inline-link" href="signup.html">Create an account</a> and check back shortly.</p>`;
+    return;
+  }
+  grid.innerHTML = plans
+    .map((plan) => {
+      const featured = plan.cycle === "monthly";
+      const label = CYCLE_LABEL[plan.cycle] || `every ${plan.duration_days} days`;
+      return `
+        <div class="plan ${featured ? "featured" : ""}">
+          <h3>${escapeHtml(plan.name)}</h3>
+          <p class="muted">${escapeHtml(plan.tagline || "")}</p>
+          <div class="price">$${plan.price_usd.toFixed(2)}</div>
+          <p class="muted plan-cycle">${label}</p>
+          <ul>${(plan.perks || []).map((perk) => `<li>${perk}</li>`).join("")}</ul>
+          <a class="btn ${featured ? "" : "dark"}" href="signup.html">Get started</a>
+        </div>`;
+    })
+    .join("");
+}
+
+// Gentle pointer parallax for the landing collage. Pointer devices only, and
+// skipped entirely when the visitor prefers reduced motion.
+function bindLandingArt() {
+  const hero = document.querySelector(".landing-hero");
+  const art = hero && hero.querySelector(".landing-hero-art");
+  if (!art) return;
+  if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  hero.addEventListener("pointermove", (e) => {
+    const box = hero.getBoundingClientRect();
+    const x = (e.clientX - box.left) / box.width - 0.5;
+    const y = (e.clientY - box.top) / box.height - 0.5;
+    art.style.transform = `translate3d(${(x * 16).toFixed(1)}px, ${(y * 12).toFixed(1)}px, 0)`;
+  });
+  hero.addEventListener("pointerleave", () => {
+    art.style.transform = "";
   });
 }
 
@@ -1832,9 +1916,14 @@ function boot() {
     const side = document.getElementById("chrome-side");
     const footer = document.getElementById("chrome-footer");
     const bottomNav = document.getElementById("chrome-bottomnav");
-    // The left sidebar is only for signed-in users; hide it when logged out.
-    if (side && getSession()) side.innerHTML = renderSidebar(page);
-    if (bottomNav && getSession()) bottomNav.innerHTML = renderBottomNav(page);
+    // The left sidebar is only for signed-in users; without it the content and
+    // footer must span the page instead of leaving an empty strip on the left.
+    const hasSidebar = Boolean(side && getSession());
+    if (side) side.innerHTML = hasSidebar ? renderSidebar(page) : "";
+    document.body.classList.toggle("no-sidebar", !hasSidebar);
+    const hasBottomNav = Boolean(bottomNav && getSession());
+    if (bottomNav) bottomNav.innerHTML = hasBottomNav ? renderBottomNav(page) : "";
+    document.body.classList.toggle("has-bottomnav", hasBottomNav);
     if (footer) footer.innerHTML = renderFooter();
   }
   bindChrome();
@@ -1843,6 +1932,10 @@ function boot() {
   updateWatchlistCount();
 
   if (page === "home") renderHome();
+  if (page === "landing") {
+    renderLandingPlans();
+    bindLandingArt();
+  }
   if (page === "movies") {
     const tag = qs("tag");
     const base = tag ? moviesByTag(tag) : moviesByType("movie");

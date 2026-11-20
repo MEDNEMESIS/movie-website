@@ -108,6 +108,10 @@ SITE_URL = os.getenv("SITE_URL", "").strip().rstrip("/")
 # Site logins stay signed in until the user clicks Sign out (cookie lifetime cap).
 SESSION_LIFETIME_DAYS = int(os.getenv("SESSION_LIFETIME_DAYS", "365"))
 
+# How many devices may stay signed in to one account at the same time. A new
+# sign-in beyond the limit ends the session that has been unused the longest.
+MAX_SIGNED_IN_DEVICES = int(os.getenv("MAX_SIGNED_IN_DEVICES", "5"))
+
 # Email — used to send password-reset links.
 # Defaults to the console backend so links print to the Django console/log in local dev.
 # In production set EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend + SMTP vars.

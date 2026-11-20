@@ -705,6 +705,7 @@ SECURE_SSL_REDIRECT=True
 | `DEFAULT_FROM_EMAIL` | No | `Fena Tulabe <no-reply@fenatulabe.demo>` | Sender address on outgoing mail |
 | `PASSWORD_RESET_TIMEOUT` | No | `3600` | Reset-link lifetime in seconds |
 | `SESSION_LIFETIME_DAYS` | No | `365` | How long a "Remember me" login lasts; without it the session ends when the browser closes |
+| `MAX_SIGNED_IN_DEVICES` | No | `5` | Devices that can stay signed in to one account at once; a new sign-in beyond the limit ends the least recently used session |
 | `EMAIL_TIMEOUT` | No | `15` | Seconds to wait on SMTP before giving up (keeps serverless requests fast) |
 | `SITE_URL` | No | empty | Base URL in emailed reset links, e.g. `https://fenatulabe.com`. Empty = use the request's host |
 | `BUNNY_LIBRARY_ID` | Yes (admin uploads) | empty | Bunny dashboard → Stream → library → API |

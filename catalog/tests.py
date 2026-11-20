@@ -1,15 +1,18 @@
 import json
 import re
 import tempfile
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
+from django.conf import settings
 from django.contrib import admin
 from django.contrib.auth.models import User
 from django.contrib.messages.storage.fallback import FallbackStorage
 from django.contrib.sessions.backends.db import SessionStore
+from django.contrib.sessions.models import Session
 from django.core import mail
 from django.core.cache import cache
 from django.test import Client, RequestFactory, TestCase, override_settings
@@ -975,6 +978,63 @@ class DeviceTests(TestCase):
         key = self.client.session.session_key
         self.client.post("/api/auth/logout/")
         self.assertFalse(UserDevice.objects.filter(session_key=key).exists())
+
+    def _spawn_signed_in_device(self, name, last_seen):
+        store = SessionStore()
+        store["_auth_user_id"] = str(self.user.pk)
+        store["_auth_user_backend"] = "django.contrib.auth.backends.ModelBackend"
+        store["_auth_user_hash"] = self.user.get_session_auth_hash()
+        store.save()
+        return UserDevice.objects.create(
+            user=self.user, session_key=store.session_key, name=name, last_seen=last_seen
+        )
+
+    def test_sign_in_beyond_the_device_limit_ends_the_oldest_session(self):
+        now = timezone.now()
+        phones = [
+            self._spawn_signed_in_device(f"Phone {i}", now - timedelta(days=5 - i))
+            for i in range(settings.MAX_SIGNED_IN_DEVICES)
+        ]
+        self.client.force_login(self.user)
+        self.client.get("/api/referrals/")
+
+        self.assertEqual(
+            UserDevice.objects.filter(user=self.user).count(), settings.MAX_SIGNED_IN_DEVICES
+        )
+        self.assertFalse(UserDevice.objects.filter(pk=phones[0].pk).exists())
+        self.assertFalse(Session.objects.filter(session_key=phones[0].session_key).exists())
+        self.assertTrue(
+            UserDevice.objects.filter(session_key=self.client.session.session_key).exists()
+        )
+
+    def test_five_devices_can_stay_signed_in(self):
+        now = timezone.now()
+        for i in range(settings.MAX_SIGNED_IN_DEVICES - 1):
+            self._spawn_signed_in_device(f"Phone {i}", now - timedelta(days=4 - i))
+        self.client.force_login(self.user)
+        self.client.get("/api/referrals/")
+
+        self.assertEqual(
+            UserDevice.objects.filter(user=self.user).count(), settings.MAX_SIGNED_IN_DEVICES
+        )
+        self.assertEqual(Session.objects.filter(expire_date__gt=now).count(), settings.MAX_SIGNED_IN_DEVICES)
+
+    def test_login_endpoint_holds_the_limit(self):
+        now = timezone.now()
+        phones = [
+            self._spawn_signed_in_device(f"Phone {i}", now - timedelta(days=5 - i))
+            for i in range(settings.MAX_SIGNED_IN_DEVICES)
+        ]
+        resp = self.client.post(
+            "/api/auth/login/",
+            data=json.dumps({"email": self.user.email, "password": "pw123456"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            UserDevice.objects.filter(user=self.user).count(), settings.MAX_SIGNED_IN_DEVICES
+        )
+        self.assertFalse(UserDevice.objects.filter(pk=phones[0].pk).exists())
 
 
 # --------------------------------------------------------------------------- #

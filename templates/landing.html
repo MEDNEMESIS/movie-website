@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}Fena Tulabe — Ugandan films and series, in your language{% endblock %}
+{% block page %}landing{% endblock %}
+{% block body_class %}landing-body{% endblock %}
+{% block chrome_side %}{% endblock %}
+{% block chrome_bottom %}{% endblock %}
+
+{% block content %}
+<section class="landing-hero">
+    <div class="landing-hero-inner">
+        <div class="landing-hero-copy">
+            <span class="landing-eyebrow"><i class="fas fa-microphone-alt"></i> Ugandan streaming · VJ translated</span>
+            <h1>Films and series, in the language you love.</h1>
+            <p class="landing-lede">
+                Fena Tulabe is a streaming home for movies and series, with local VJ translations
+                so every story is easy to follow — on your phone, laptop or TV, wherever you are.
+            </p>
+            <div class="landing-cta">
+                <a class="btn landing-btn-lg" href="signup.html">Create your account</a>
+                <a class="btn ghost landing-btn-lg" href="#plans">See plans</a>
+            </div>
+            <ul class="landing-trust">
+                <li><i class="fas fa-check"></i> 7 free days</li>
+                <li><i class="fas fa-check"></i> Pay with Mobile Money</li>
+                <li><i class="fas fa-check"></i> Up to 5 devices at once</li>
+                <li><i class="fas fa-check"></i> No contract</li>
+            </ul>
+        </div>
+        <div class="landing-hero-art" aria-hidden="true">
+            <div class="landing-still s3"><div class="landing-still-card"><img src="{% static 'img/3.jpg' %}" alt="" decoding="async"></div></div>
+            <div class="landing-still s1"><div class="landing-still-card"><img src="{% static 'img/5.jpg' %}" alt="" decoding="async"></div></div>
+            <div class="landing-still s2"><div class="landing-still-card"><img src="{% static 'img/8.jpg' %}" alt="" decoding="async"></div></div>
+            <div class="landing-play-card">
+                <span class="landing-play"><i class="fas fa-play"></i></span>
+                <span class="landing-play-text">
+                    <strong>Now playing</strong>
+                    <span>VJ translated · Luganda</span>
+                </span>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="landing-section" id="features">
+    <header class="landing-section-head">
+        <span class="landing-kicker">Why Fena Tulabe</span>
+        <h2>A cinema in your pocket</h2>
+        <p>One account unlocks the whole catalog — and a story you can actually follow.</p>
+    </header>
+    <div class="landing-features">
+        <article class="landing-feature">
+            <span class="landing-feature-icon"><i class="fas fa-microphone-alt"></i></span>
+            <h3>VJ translations</h3>
+            <p>Local VJs translate and narrate films in Luganda and other languages, so you never lose the plot.</p>
+        </article>
+        <article class="landing-feature">
+            <span class="landing-feature-icon"><i class="fas fa-film"></i></span>
+            <h3>Movies &amp; series</h3>
+            <p>Blockbusters, binge-worthy series and fresh releases, collected in one easy-to-browse library.</p>
+        </article>
+        <article class="landing-feature">
+            <span class="landing-feature-icon"><i class="fas fa-mobile-alt"></i></span>
+            <h3>Watch anywhere</h3>
+            <p>Stream in any modern browser on your phone, tablet, laptop or TV — up to 5 devices signed in at once.</p>
+        </article>
+        <article class="landing-feature">
+            <span class="landing-feature-icon"><i class="fas fa-bookmark"></i></span>
+            <h3>Keep a watchlist</h3>
+            <p>Save titles for later, then find everything you meant to watch in one tidy list.</p>
+        </article>
+    </div>
+    <div class="landing-quickstart" id="how">
+        <span class="landing-kicker">Getting started</span>
+        <ol class="landing-steps">
+            <li>
+                <span class="landing-step-num">1</span>
+                <div>
+                    <h3>Create your account</h3>
+                    <p>Free to join — new accounts start with 7 free days.</p>
+                </div>
+            </li>
+            <li>
+                <span class="landing-step-num">2</span>
+                <div>
+                    <h3>Choose a plan</h3>
+                    <p>Pay with Mobile Money or card through Pesapal.</p>
+                </div>
+            </li>
+            <li>
+                <span class="landing-step-num">3</span>
+                <div>
+                    <h3>Press play</h3>
+                    <p>Open any title and enjoy it in your language.</p>
+                </div>
+            </li>
+        </ol>
+    </div>
+</section>
+
+<section class="landing-section" id="plans">
+    <div class="landing-plans-head">
+        <div>
+            <span class="landing-kicker">Plans</span>
+            <h2>Pick a plan that fits</h2>
+            <p class="landing-section-sub">Prices are in US dollars, paid through Pesapal. Plans don't renew on their own.</p>
+        </div>
+        <a class="landing-inline-link" href="plans.html">Compare all plans <i class="fas fa-arrow-right"></i></a>
+    </div>
+    <div class="plans landing-plans" id="landingPlans">
+        <p class="muted">Loading plans…</p>
+    </div>
+    <p class="landing-swipe-hint" aria-hidden="true">Swipe to compare plans <i class="fas fa-arrow-right"></i></p>
+    <p class="landing-note"><i class="fas fa-gift"></i> Have a friend on Fena Tulabe? Use their invite code at sign-up for 20% off your first month.</p>
+</section>
+
+<section class="landing-section" id="faq">
+    <header class="landing-section-head">
+        <span class="landing-kicker">Questions</span>
+        <h2>Good to know</h2>
+    </header>
+    <div class="landing-faq">
+        <details>
+            <summary>What is Fena Tulabe? <i class="fas fa-plus"></i></summary>
+            <p>A Ugandan streaming service for films and series. Create an account, choose a plan, and watch on any device with a browser.</p>
+        </details>
+        <details>
+            <summary>What does "VJ translated" mean? <i class="fas fa-plus"></i></summary>
+            <p>A VJ (video jockey) narrates and translates the story — often in Luganda — so you can follow along even while doing something else.</p>
+        </details>
+        <details>
+            <summary>How many devices can I use? <i class="fas fa-plus"></i></summary>
+            <p>One account can stay signed in on up to 5 devices at the same time. Signing in on a sixth device signs out the one that has gone unused the longest — you can also sign out devices yourself from your profile.</p>
+        </details>
+        <details>
+            <summary>How much does it cost, and how do I pay? <i class="fas fa-plus"></i></summary>
+            <p>Prices are in the plans section above. New accounts get 7 free days, then pay with MTN Mobile Money, Airtel Money or a card through Pesapal — in US dollars.</p>
+        </details>
+        <details>
+            <summary>Do plans renew automatically? <i class="fas fa-plus"></i></summary>
+            <p>No. A plan runs for its full length and then simply ends — renew only when you want more time.</p>
+        </details>
+    </div>
+</section>
+
+<section class="landing-final">
+    <div class="landing-final-copy">
+        <h2>Ready for movie night?</h2>
+        <p>Films, series and VJ-translated stories — create a free account and start watching.</p>
+    </div>
+    <div class="landing-cta">
+        <a class="btn landing-btn-lg" href="signup.html">Create your account</a>
+        <a class="btn ghost landing-btn-lg" href="login.html">Log in</a>
+    </div>
+</section>
+{% endblock %}
