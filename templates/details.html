@@ -4,10 +4,21 @@
 {% block page %}details{% endblock %}
 
 {% block content %}
-<div class="details-hero" id="detailsHero"></div>
+<div class="details-hero" id="detailsHero" aria-busy="true">
+    <div class="details-skeleton" aria-hidden="true">
+        <div class="sk-poster shimmer"></div>
+        <div class="sk-lines">
+            <span class="sk-line shimmer sk-kicker"></span>
+            <span class="sk-line shimmer sk-title"></span>
+            <span class="sk-line shimmer sk-meta"></span>
+            <span class="sk-line shimmer sk-desc"></span>
+            <span class="sk-btns"><span class="sk-btn shimmer"></span><span class="sk-btn shimmer"></span></span>
+        </div>
+    </div>
+</div>
 <div id="episodes"></div>
 <div id="cast"></div>
-<div class="page">
+<div class="page" id="relatedSection" hidden>
     <div class="page-head">
         <h2 class="page-title">More like this</h2>
         <a class="view-all" href="movies.html">View all <i class="fas fa-arrow-right"></i></a>

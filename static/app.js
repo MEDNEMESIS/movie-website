@@ -5,6 +5,17 @@ const KEYS = {
 let SESSION = null;
 let WATCHLIST = [];
 
+let scrollIdleTimer = null;
+window.addEventListener(
+  "scroll",
+  () => {
+    document.body.classList.add("is-scrolling");
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = setTimeout(() => document.body.classList.remove("is-scrolling"), 160);
+  },
+  { passive: true }
+);
+
 function qs(name) {
   return new URLSearchParams(location.search).get(name);
 }
@@ -896,8 +907,11 @@ function renderDetails() {
   const movie = getMovie(qs("id"));
   const hero = document.getElementById("detailsHero");
   const related = document.getElementById("related");
+  const relatedSection = document.getElementById("relatedSection");
   if (!hero) return;
+  hero.removeAttribute("aria-busy");
   if (!movie) {
+    if (relatedSection) relatedSection.hidden = true;
     hero.innerHTML = `<div><h1 class="featured-heading">Title not found</h1><p class="featured-desc">Add it in Django Admin first.</p></div>`;
     return;
   }
@@ -952,10 +966,9 @@ function renderDetails() {
       : "Add to watchlist";
   });
   if (related) {
-    related.innerHTML = MOVIES.filter((m) => m.id !== movie.id && m.genre.some((g) => movie.genre.includes(g)))
-      .slice(0, 8)
-      .map((m) => movieCard(m))
-      .join("");
+    const matches = MOVIES.filter((m) => m.id !== movie.id && m.genre.some((g) => movie.genre.includes(g))).slice(0, 8);
+    related.innerHTML = matches.map((m) => movieCard(m)).join("");
+    if (relatedSection) relatedSection.hidden = !matches.length;
   }
   if (movie.type === "series") {
     fetch(`${API_BASE}/movies/${encodeURIComponent(movie.id)}/`)
