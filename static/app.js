@@ -588,7 +588,7 @@ function renderFooter() {
       </div>
       <div class="footer-bottom">
         <span>© ${new Date().getFullYear()} Fena Tulabe. All rights reserved.</span>
-        <span class="footer-made">Made in Kampala <i class="fas fa-heart"></i></span>
+        <span class="footer-made">Developed by Kalegga M for the love of code <i class="fas fa-code"></i></span>
         <button type="button" class="footer-top-btn" id="backToTop">Back to top <i class="fas fa-arrow-up"></i></button>
       </div>
     </footer>`;
