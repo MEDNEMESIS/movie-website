@@ -214,11 +214,23 @@ function hasAccess() {
 function accessSummary() {
   const access = (getSession() || {}).access;
   if (!access || !access.access) {
-    return { active: false, days: 0, plan: "No active plan", until: "", label: "Access ended" };
+    return { active: false, unlimited: false, days: 0, plan: "No active plan", until: "", label: "Access ended" };
+  }
+  if (access.unlimited) {
+    return {
+      active: true,
+      unlimited: true,
+      trial: false,
+      days: null,
+      plan: access.plan || "Admin access",
+      until: "",
+      label: "No expiry",
+    };
   }
   const days = access.days_left;
   return {
     active: true,
+    unlimited: false,
     trial: access.status === "trialing",
     days,
     plan: access.plan || "Your plan",
@@ -362,7 +374,7 @@ function renderNavbar(page) {
   const auth = user
     ? `
       <span class="days-pill ${access.active ? "" : "expired"}" title="${access.plan} — ${access.label}">
-        <i class="fas fa-clock"></i> ${access.days ? `${access.days}d` : "0d"}
+        <i class="fas fa-clock"></i> ${access.unlimited ? "∞" : access.days ? `${access.days}d` : "0d"}
       </span>
       <img class="profile-picture" src="${avatarUrl(user.name)}" alt="">
       <div class="profile-text-container" id="profileToggle">
@@ -396,7 +408,7 @@ function renderNavbar(page) {
   return `
     <div class="navbar">
       <div class="navbar-container">
-        <button class="menu-toggle" id="menuToggle" aria-label="Open menu"><i class="fas fa-bars"></i></button>
+        <button class="menu-toggle" id="menuToggle" aria-label="Open menu" aria-expanded="false" aria-controls="menuContainer"><i class="fas fa-bars"></i></button>
         <div class="logo-container">
           <a href="${user ? "index.html" : "login.html"}"><h1 class="logo">fena <span>tulabe</span></h1></a>
         </div>
@@ -466,6 +478,44 @@ function renderSidebar(page) {
     </aside>`;
 }
 
+function renderBottomNav(page) {
+  const alias = {
+    details: "movies",
+    watch: "movies",
+    search: "movies",
+    vj: "vjs",
+    "become-a-vj": "profile",
+    "payment-return": "profile",
+  };
+  const current = alias[page] || page;
+  const items = [
+    ["index.html", "home", "fa-home", "Home"],
+    ["movies.html", "movies", "fa-film", "Movies"],
+    ["series.html", "series", "fa-tv", "Series"],
+    ["watchlist.html", "watchlist", "fa-bookmark", "Watchlist"],
+    ["profile.html", "profile", "fa-user", "Profile"],
+  ];
+  return `
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      ${items
+        .map(
+          ([href, id, icon, label]) => `
+        <a class="bottom-nav-item ${current === id ? "is-active" : ""}" href="${href}" ${current === id ? 'aria-current="page"' : ""}>
+          <span class="bottom-nav-icon">
+            <i class="fas ${icon}"></i>
+            ${
+              id === "watchlist"
+                ? `<span class="bottom-nav-count" data-watch-count ${WATCHLIST.length ? "" : "hidden"}>${WATCHLIST.length}</span>`
+                : ""
+            }
+          </span>
+          <span class="bottom-nav-label">${label}</span>
+        </a>`
+        )
+        .join("")}
+    </nav>`;
+}
+
 function renderFooter() {
   const shareUrl = encodeURIComponent(`${location.origin}/index.html`);
   const shareText = encodeURIComponent("Watch films, series and VJ-translated stories on Fena Tulabe");
@@ -516,10 +566,14 @@ function bindChrome() {
   const menuToggle = document.getElementById("menuToggle");
   const menuContainer = document.getElementById("menuContainer");
   if (menuToggle && menuContainer) {
-    menuToggle.addEventListener("click", () => menuContainer.classList.toggle("open"));
+    const setMenuOpen = (open) => {
+      menuContainer.classList.toggle("open", open);
+      menuToggle.setAttribute("aria-expanded", String(open));
+    };
+    menuToggle.addEventListener("click", () => setMenuOpen(!menuContainer.classList.contains("open")));
     document.addEventListener("click", (e) => {
       if (!menuContainer.contains(e.target) && !menuToggle.contains(e.target)) {
-        menuContainer.classList.remove("open");
+        setMenuOpen(false);
       }
     });
   }
@@ -1354,6 +1408,13 @@ function accessBannerMarkup() {
           <a href="plans.html">See plans</a></span>
       </div>`;
   }
+  if (access.unlimited) {
+    return `
+      <div class="info-box access-box">
+        <i class="fas fa-check-circle"></i>
+        <span><strong>${access.plan}</strong> — this account never expires, so plans are optional.</span>
+      </div>`;
+  }
   return `
     <div class="info-box access-box">
       <i class="fas fa-check-circle"></i>
@@ -1636,8 +1697,10 @@ function boot() {
   if (!isAuth) {
     const side = document.getElementById("chrome-side");
     const footer = document.getElementById("chrome-footer");
+    const bottomNav = document.getElementById("chrome-bottomnav");
     // The left sidebar is only for signed-in users; hide it when logged out.
     if (side && getSession()) side.innerHTML = renderSidebar(page);
+    if (bottomNav && getSession()) bottomNav.innerHTML = renderBottomNav(page);
     if (footer) footer.innerHTML = renderFooter();
   }
   bindChrome();

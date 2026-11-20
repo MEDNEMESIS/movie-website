@@ -236,6 +236,24 @@ class AccessTests(TestCase):
         self.assertEqual(payload["status"], "none")
         self.assertEqual(payload["days_left"], 0)
 
+    def test_staff_account_never_expires(self):
+        staff = make_user(email="staff@example.com", is_staff=True)
+        self.assertTrue(billing.has_access(staff))
+        payload = billing.access_payload(staff)
+        self.assertTrue(payload["access"])
+        self.assertTrue(payload["unlimited"])
+        self.assertIsNone(payload["days_left"])
+        self.assertIsNone(payload["expires_at"])
+
+    def test_staff_account_with_lapsed_subscription_keeps_access(self):
+        staff = make_user(email="staff@example.com", is_staff=True)
+        Subscription.objects.create(
+            user=staff, status=Subscription.Status.EXPIRED,
+            started_at=timezone.now() - timezone.timedelta(days=60),
+            expires_at=timezone.now() - timezone.timedelta(days=30),
+        )
+        self.assertTrue(billing.has_access(staff))
+
 
 class ApplyStatusTests(TestCase):
     def setUp(self):
@@ -313,6 +331,30 @@ class GrantAccessTests(TestCase):
         )
         self.assertIsNone(payment.grant_access())
         self.assertEqual(self.user.subscriptions.count(), 0)
+
+    def test_grant_starts_now_without_existing_term(self):
+        sub = Subscription.grant(self.user, 14)
+        self.assertEqual(sub.status, Subscription.Status.ACTIVE)
+        self.assertIsNone(sub.plan)
+        self.assertAlmostEqual(sub.expires_at.date(), (timezone.now() + timezone.timedelta(days=14)).date())
+
+    def test_grant_stacks_on_remaining_time(self):
+        Subscription.objects.create(
+            user=self.user, plan=self.plan, status=Subscription.Status.ACTIVE,
+            started_at=timezone.now(), expires_at=timezone.now() + timezone.timedelta(days=10),
+        )
+        sub = Subscription.grant(self.user, 7, plan=self.plan)
+        self.assertEqual(sub.plan, self.plan)
+        self.assertAlmostEqual(sub.expires_at.date(), (timezone.now() + timezone.timedelta(days=17)).date())
+
+    def test_grant_ignores_lapsed_time(self):
+        Subscription.objects.create(
+            user=self.user, plan=self.plan, status=Subscription.Status.EXPIRED,
+            started_at=timezone.now() - timezone.timedelta(days=60),
+            expires_at=timezone.now() - timezone.timedelta(days=30),
+        )
+        sub = Subscription.grant(self.user, 30)
+        self.assertAlmostEqual(sub.expires_at.date(), (timezone.now() + timezone.timedelta(days=30)).date())
 
 
 # --------------------------------------------------------------------------- #
@@ -738,6 +780,38 @@ class AdminTests(TestCase):
     def test_subscription_change_form_renders(self):
         resp = self.client.get(f"/admin/catalog/subscription/{self.sub.pk}/change/")
         self.assertEqual(resp.status_code, 200)
+
+    def test_grant_page_renders(self):
+        resp = self.client.get("/admin/catalog/subscription/grant/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Grant viewing access")
+
+    def test_grant_page_adds_weeks_of_access(self):
+        target = make_user(email="viewer@example.com")
+        resp = self.client.post(
+            "/admin/catalog/subscription/grant/",
+            {"user": target.pk, "duration": 2, "unit": "weeks", "plan": ""},
+        )
+        self.assertEqual(resp.status_code, 302)
+        sub = target.subscriptions.get()
+        self.assertEqual(sub.status, Subscription.Status.ACTIVE)
+        self.assertAlmostEqual(sub.expires_at.date(), (timezone.now() + timezone.timedelta(days=14)).date())
+        self.assertTrue(billing.has_access(target))
+
+    def test_grant_page_month_counts_thirty_days(self):
+        target = make_user(email="viewer@example.com")
+        self.client.post(
+            "/admin/catalog/subscription/grant/",
+            {"user": target.pk, "duration": 1, "unit": "months", "plan": self.plan.pk},
+        )
+        sub = target.subscriptions.get()
+        self.assertEqual(sub.plan, self.plan)
+        self.assertAlmostEqual(sub.expires_at.date(), (timezone.now() + timezone.timedelta(days=30)).date())
+
+    def test_grant_page_is_staff_only(self):
+        resp = Client().get("/admin/catalog/subscription/grant/")
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("/admin/login/", resp["Location"])
 
     def test_payment_change_form_renders(self):
         resp = self.client.get(f"/admin/catalog/payment/{self.payment.pk}/change/")

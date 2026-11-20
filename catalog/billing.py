@@ -27,8 +27,13 @@ def current_subscription(user):
     return user.subscriptions.filter(expires_at__gt=timezone.now()).first()
 
 
+def is_admin_account(user):
+    """Backoffice accounts never expire; they run the site, they don't buy access."""
+    return user.is_authenticated and user.is_staff
+
+
 def has_access(user):
-    return current_subscription(user) is not None
+    return is_admin_account(user) or current_subscription(user) is not None
 
 
 def apply_status(payment, payload):
@@ -46,6 +51,15 @@ def apply_status(payment, payload):
 
 
 def access_payload(user):
+    if is_admin_account(user):
+        return {
+            "access": True,
+            "status": "staff",
+            "plan": "Admin access",
+            "expires_at": None,
+            "days_left": None,
+            "unlimited": True,
+        }
     sub = current_subscription(user)
     if sub is None:
         return {"access": False, "status": "none", "plan": None, "expires_at": None, "days_left": 0}

@@ -257,6 +257,10 @@ img {
   border: none;
   color: white;
   font-size: 20px;
+  line-height: 1;
+  /* Larger tap target on phones without widening the bar. */
+  padding: 8px;
+  margin-left: -8px;
   cursor: pointer;
 }
 
@@ -406,6 +410,26 @@ img {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+}
+
+/* Themed containers inherit dark text in light mode, but heroes sit on dark
+   artwork, so they keep light text in both themes. */
+.featured-content,
+.details-hero {
+  color: #fff;
+}
+
+/* Artwork varies from near-black to bright, so hero text carries its own
+   contrast instead of relying on the photo behind it. */
+.featured-content .featured-heading,
+.details-hero .featured-heading {
+  text-shadow: 0 2px 16px rgba(0, 0, 0, 0.55);
+}
+
+.featured-content .featured-meta,
+.details-hero .featured-meta {
+  color: #e3e3e3;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
 }
 
 .featured-kicker {
@@ -993,6 +1017,11 @@ body.light-mode .footer-top-btn {
   padding-left: 28px;
 }
 
+/* There is nothing to open when signed out on the auth screens. */
+.auth-body .menu-toggle {
+  display: none;
+}
+
 .auth-wrap {
   min-height: calc(100vh - 60px);
   min-height: calc(100svh - 60px);
@@ -1433,6 +1462,66 @@ body.light-mode .footer-top-btn {
   border-color: #ccc;
 }
 
+.container.light .form-row label,
+.container.light .remember-row {
+  color: #333;
+}
+
+body.light-mode .auth-wrap {
+  background:
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.86), #f4f4f4),
+    url("https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1600&q=80")
+      center/cover;
+}
+
+body.light-mode .auth-card {
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.12);
+}
+
+/* The bar itself turns white in light mode, so everything drawn on it has to
+   flip as well — otherwise the menu icon and dropdowns vanish on phones. */
+.navbar-container.light .menu-toggle {
+  color: #111;
+}
+
+.navbar-container.light .nav-search {
+  background: #f2f2f2;
+  border-color: #d5d5d5;
+}
+
+.navbar-container.light .nav-search input {
+  color: #111;
+}
+
+.navbar-container.light .nav-search input::placeholder {
+  color: #6b6b6b;
+}
+
+.navbar-container.light .profile-menu {
+  background: #fff;
+  border-color: #ddd;
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.14);
+}
+
+.navbar-container.light .profile-menu a,
+.navbar-container.light .profile-menu button {
+  color: #111;
+}
+
+.navbar-container.light .profile-menu a:hover,
+.navbar-container.light .profile-menu button:hover {
+  background: #f0f0f0;
+}
+
+.navbar-container.light .profile-menu .menu-access {
+  background: #fafafa;
+  border-bottom-color: #e6e6e6;
+}
+
+.navbar-container.light .profile-menu .menu-access span {
+  color: #555;
+}
+
 @media only screen and (max-width: 980px) {
   /* Below desktop the sidebar gives way to the navbar menu. */
   .sidebar {
@@ -1468,6 +1557,12 @@ body.light-mode .footer-top-btn {
 
   .menu-container.open {
     display: flex;
+  }
+
+  .navbar-container.light .menu-container {
+    background: #fff;
+    border-bottom: 1px solid #e6e6e6;
+    box-shadow: 0 18px 30px rgba(0, 0, 0, 0.16);
   }
 
   .menu-list {
@@ -1588,10 +1683,6 @@ body.light-mode .footer-top-btn {
 
   .nav-search {
     min-width: 0;
-  }
-
-  .toggle {
-    display: none;
   }
 
   .featured-content {
@@ -2436,3 +2527,110 @@ body.light-mode .vj-hero {
   }
 }
 
+
+/* --- Mobile bottom navigation --- */
+.bottom-nav {
+  display: none;
+}
+
+@media only screen and (max-width: 768px) {
+  /* Keep page content and the footer clear of the fixed bar. */
+  body:not(.auth-body) {
+    padding-bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+
+  .bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    display: flex;
+    align-items: stretch;
+    background: #111;
+    border-top: 1px solid #2a2a2a;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+  }
+
+  .bottom-nav-item {
+    flex: 1 1 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 5px 2px;
+    border-radius: 10px;
+    color: #9a9a9a;
+    font-size: 11px;
+    line-height: 1;
+  }
+
+  .bottom-nav-item:active {
+    background: rgba(255, 255, 255, 0.08);
+  }
+
+  .bottom-nav-item.is-active {
+    color: #4dbf00;
+  }
+
+  .bottom-nav-icon {
+    position: relative;
+    font-size: 17px;
+    line-height: 1;
+  }
+
+  .bottom-nav-label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bottom-nav-count {
+    position: absolute;
+    top: -5px;
+    right: -12px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: #4dbf00;
+    color: #fff;
+    font-size: 9px;
+    font-weight: bold;
+    display: grid;
+    place-items: center;
+  }
+
+  .bottom-nav-count[hidden] {
+    display: none;
+  }
+
+  body.light-mode .bottom-nav {
+    background: #fff;
+    border-top-color: #e4e4e4;
+    box-shadow: 0 -10px 24px rgba(0, 0, 0, 0.08);
+  }
+
+  body.light-mode .bottom-nav-item {
+    color: #6a6a6a;
+  }
+
+  body.light-mode .bottom-nav-item:active {
+    background: #f0f0f0;
+  }
+
+  body.light-mode .bottom-nav-item.is-active {
+    color: #2f8a00;
+  }
+
+  /* Watching should get the whole screen; the bar returns with the page. */
+  body[data-page="watch"] .bottom-nav {
+    display: none;
+  }
+
+  body[data-page="watch"] {
+    padding-bottom: 0;
+  }
+}

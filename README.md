@@ -606,6 +606,21 @@ action. Run this after any change to `pesapal.py`, `billing.py`, or the billing 
 | Plans page says "No plans are on sale yet" | Nothing seeded | `python manage.py seed_plans` |
 | A user got two trials | Manual `Subscription` row was added in Admin | `start_trial()` only skips when a row already exists |
 
+### 16.7 Granting access by hand (admin)
+
+Admin accounts (`is_staff`) never expire: they always have access and show `∞` in the navbar, so
+the site owner doesn't need a subscription of their own.
+
+To give an ordinary user viewing time without Pesapal:
+
+1. Django Admin → **Billing → Subscriptions** → **Grant access** (button, top right).
+2. Pick the account (type to search), enter a number, then pick **Days**, **Weeks** or **Months**
+   (1 month = 30 days). Optionally attach a plan so the navbar shows its name.
+3. Submit. The term stacks on top of any time the user still has left, so nothing is lost.
+
+The Subscriptions list also shows a **Days left** column and whether each row currently grants
+access. Rows created by hand start as *Active* with a 30-day expiry pre-filled.
+
 ---
 
 ## 17. The `.env` file

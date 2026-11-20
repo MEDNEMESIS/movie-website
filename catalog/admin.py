@@ -1,9 +1,15 @@
+from math import ceil
+
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
+from django.contrib.admin.widgets import AutocompleteSelect
+from django.contrib.auth.models import User
 from django.http import JsonResponse
-from django.shortcuts import get_object_or_404
+from django.shortcuts import get_object_or_404, redirect
+from django.template.response import TemplateResponse
 from django.urls import path
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.utils.html import format_html
 from django.views.decorators.http import require_GET, require_POST
@@ -278,13 +284,92 @@ class PlanAdmin(admin.ModelAdmin):
     ordering = ("sort_order", "duration_days")
 
 
+GRANT_UNIT_DAYS = {"days": 1, "weeks": 7, "months": 30}
+
+
+class SubscriptionGrantForm(forms.Form):
+    user = forms.ModelChoiceField(
+        queryset=User.objects.order_by("username"),
+        label="Account",
+        widget=AutocompleteSelect(Subscription._meta.get_field("user"), admin.site),
+    )
+    duration = forms.IntegerField(min_value=1, max_value=730, initial=30, label="Give access for")
+    unit = forms.ChoiceField(
+        choices=[("days", "Days"), ("weeks", "Weeks"), ("months", "Months")],
+        initial="days",
+        label="Unit",
+    )
+    plan = forms.ModelChoiceField(
+        queryset=Plan.objects.none(),
+        required=False,
+        label="Plan (optional)",
+        help_text="Shown in the subscriber's navbar; leave blank for a manual grant.",
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["plan"].queryset = Plan.objects.filter(is_active=True)
+
+    @property
+    def days(self):
+        data = self.cleaned_data
+        return data["duration"] * GRANT_UNIT_DAYS[data["unit"]]
+
+
 @admin.register(Subscription)
 class SubscriptionAdmin(admin.ModelAdmin):
-    list_display = ("user", "plan", "status", "started_at", "expires_at", "is_current")
+    change_list_template = "admin/catalog/subscription/change_list.html"
+    list_display = ("user", "plan", "status", "started_at", "expires_at", "days_left", "is_current")
     list_filter = ("status", "plan")
     search_fields = ("user__email", "user__username")
     date_hierarchy = "expires_at"
     readonly_fields = ("is_current",)
+
+    def get_urls(self):
+        custom = [
+            path(
+                "grant/",
+                self.admin_site.admin_view(self.grant_access_view),
+                name="catalog_subscription_grant",
+            ),
+        ]
+        return custom + super().get_urls()
+
+    def grant_access_view(self, request):
+        form = SubscriptionGrantForm(request.POST or None)
+        if request.method == "POST" and form.is_valid():
+            sub = Subscription.grant(
+                form.cleaned_data["user"],
+                form.days,
+                plan=form.cleaned_data["plan"],
+            )
+            messages.success(
+                request,
+                f"Gave {sub.user.username} {form.days} day(s) of access until {sub.expires_at:%d %b %Y}.",
+            )
+            return redirect("..")
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "Grant viewing access",
+            "form": form,
+            "opts": self.model._meta,
+        }
+        return TemplateResponse(request, "admin/catalog/subscription/grant_access.html", context)
+
+    def get_changeform_initial_data(self, request):
+        # Most terms are created by hand, so start from a sane active month.
+        return {
+            "status": Subscription.Status.ACTIVE,
+            "started_at": timezone.now(),
+            "expires_at": timezone.now() + timezone.timedelta(days=30),
+        }
+
+    def days_left(self, obj):
+        if not obj.is_current:
+            return "—"
+        return max(0, ceil((obj.expires_at - timezone.now()).total_seconds() / 86400))
+
+    days_left.short_description = "Days left"
 
     def is_current(self, obj):
         return obj.is_current

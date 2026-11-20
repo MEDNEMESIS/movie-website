@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="{% static 'style.css' %}?v=19">
+    <link rel="stylesheet" href="{% static 'style.css' %}?v=21">
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Sen:wght@400;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.2/css/all.min.css">
     <title>{% block title %}Fena Tulabe{% endblock %}</title>
@@ -12,6 +12,7 @@
 <body class="{% block body_class %}{% endblock %}" data-page="{% block page %}{% endblock %}">
     <div id="chrome-nav"></div>
     {% block chrome_side %}<div id="chrome-side"></div>{% endblock %}
+    {% block chrome_bottom %}<div id="chrome-bottomnav"></div>{% endblock %}
     <div class="container">
         <div class="content-container">
             {% block content %}{% endblock %}
@@ -19,7 +20,7 @@
         {% block chrome_footer %}<div id="chrome-footer"></div>{% endblock %}
     </div>
     <script src="{% static 'data.js' %}?v=3"></script>
-    <script src="{% static 'app.js' %}?v=20"></script>
+    <script src="{% static 'app.js' %}?v=22"></script>
     {% block scripts %}{% endblock %}
 </body>
 </html>

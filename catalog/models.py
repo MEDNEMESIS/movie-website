@@ -369,6 +369,19 @@ class Subscription(models.Model):
     def is_current(self):
          return self.expires_at is not None and self.expires_at > timezone.now()
 
+    @classmethod
+    def grant(cls, user, days, plan=None):
+        """Add a term of access, stacking on any time the user still has left."""
+        latest = user.subscriptions.filter(expires_at__gt=timezone.now()).order_by("-expires_at").first()
+        starts = latest.expires_at if latest else timezone.now()
+        return cls.objects.create(
+            user=user,
+            plan=plan,
+            status=cls.Status.ACTIVE,
+            started_at=starts,
+            expires_at=starts + timedelta(days=int(days)),
+        )
+
 
 class ReferralProfile(models.Model):
     """A user's permanent invite code and reward counter."""
@@ -570,15 +583,7 @@ class Payment(models.Model):
         """Create the subscription term this payment buys, stacking on any time still owed."""
         if self.subscription_id or self.status != self.Status.COMPLETE:
             return self.subscription
-        latest = self.user.subscriptions.order_by("-expires_at").first()
-        starts = max(timezone.now(), latest.expires_at) if latest else timezone.now()
-        self.subscription = Subscription.objects.create(
-            user=self.user,
-            plan=self.plan,
-            status=Subscription.Status.ACTIVE,
-            started_at=starts,
-            expires_at=starts + timedelta(days=self.plan.duration_days),
-        )
+        self.subscription = Subscription.grant(self.user, self.plan.duration_days, plan=self.plan)
         self.save(update_fields=["subscription", "updated_at"])
         Referral.credit_subscriber(self.user)
         return self.subscription
