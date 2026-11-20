@@ -2,11 +2,28 @@ import secrets
 import string
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 
 from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
 from django.utils.text import slugify
+
+
+def _image_url(file_field, fallback):
+    """Prefer the uploaded file only if it exists on disk.
+
+    Serverless hosts (Vercel) have no writable media directory, so a database
+    row can point at a file that was uploaded elsewhere; the external URL is
+    the only image that will actually load there.
+    """
+    if file_field:
+        try:
+            if Path(file_field.path).exists():
+                return file_field.url
+        except (ValueError, NotImplementedError, OSError):
+            return file_field.url
+    return fallback
 
 
 class VJ(models.Model):
@@ -30,7 +47,7 @@ class VJ(models.Model):
     bio = models.TextField(blank=True)
     location = models.CharField(max_length=120, blank=True)
     languages = models.JSONField(default=list, help_text='JSON list, e.g. ["Luganda", "English"]')
-    photo = models.URLField(blank=True, help_text="External photo URL. Ignored if a photo is uploaded.")
+    photo = models.URLField(blank=True, help_text="External photo URL. Used when no uploaded photo exists (required on Vercel).")
     photo_file = models.ImageField("Photo", upload_to="vjs/", blank=True)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     is_featured = models.BooleanField(default=False)
@@ -58,7 +75,7 @@ class VJ(models.Model):
 
     @property
     def photo_url(self):
-        return self.photo_file.url if self.photo_file else self.photo
+        return _image_url(self.photo_file, self.photo)
 
     @property
     def is_public(self):
@@ -116,8 +133,8 @@ class Movie(models.Model):
     )
     genres = models.JSONField(default=list, help_text='JSON list, e.g. ["Action", "Drama"]')
     description = models.TextField()
-    poster = models.URLField(blank=True, help_text="External poster URL. Ignored if a poster image is uploaded.")
-    backdrop = models.URLField(blank=True, help_text="External backdrop URL. Ignored if a backdrop image is uploaded.")
+    poster = models.URLField(blank=True, help_text="External poster URL. Used when no uploaded poster exists (required on Vercel).")
+    backdrop = models.URLField(blank=True, help_text="External backdrop URL. Used when no uploaded backdrop exists (required on Vercel).")
     poster_file = models.ImageField("Poster image", upload_to="posters/", blank=True)
     backdrop_file = models.ImageField("Backdrop image", upload_to="backdrops/", blank=True)
     featured = models.BooleanField(default=False)
@@ -149,11 +166,11 @@ class Movie(models.Model):
 
     @property
     def poster_url(self):
-        return self.poster_file.url if self.poster_file else self.poster
+        return _image_url(self.poster_file, self.poster)
 
     @property
     def backdrop_url(self):
-        return self.backdrop_file.url if self.backdrop_file else self.backdrop
+        return _image_url(self.backdrop_file, self.backdrop)
 
     @property
     def tags(self):

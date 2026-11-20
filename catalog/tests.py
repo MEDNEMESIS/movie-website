@@ -1,6 +1,8 @@
 import json
 import re
+import tempfile
 from decimal import Decimal
+from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
@@ -1056,6 +1058,48 @@ class ReferralTests(TestCase):
     def test_offer_not_shown_to_people_who_were_not_invited(self):
         self.client.force_login(self.inviter)
         self.assertIsNone(self.client.get("/api/auth/me/").json()["user"]["invite_offer"])
+
+
+class ImageUrlTests(TestCase):
+    def make_movie(self, **extra):
+        return Movie.objects.create(
+            slug="img", title="Img", year=2024, runtime="1h", description="d",
+            genres=["Drama"], **extra,
+        )
+
+    def test_poster_falls_back_to_url_when_file_missing(self):
+        # Vercel: the DB row may reference a file uploaded elsewhere, but the
+        # file doesn't exist on the server, so the external URL must win.
+        with tempfile.TemporaryDirectory() as tmp, override_settings(MEDIA_ROOT=tmp):
+            movie = self.make_movie(
+                poster="https://cdn.example.com/p.jpg",
+                poster_file="posters/missing.jpg",
+            )
+            self.assertEqual(movie.poster_url, "https://cdn.example.com/p.jpg")
+
+    def test_poster_prefers_file_that_exists(self):
+        with tempfile.TemporaryDirectory() as tmp, override_settings(MEDIA_ROOT=tmp):
+            target = Path(tmp) / "posters" / "p.jpg"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"img")
+            movie = self.make_movie(
+                poster="https://cdn.example.com/p.jpg",
+                poster_file="posters/p.jpg",
+            )
+            self.assertEqual(movie.poster_url, "/media/posters/p.jpg")
+
+    def test_backdrop_falls_back_to_url_too(self):
+        with tempfile.TemporaryDirectory() as tmp, override_settings(MEDIA_ROOT=tmp):
+            movie = self.make_movie(backdrop="https://cdn.example.com/b.jpg")
+            self.assertEqual(movie.backdrop_url, "https://cdn.example.com/b.jpg")
+
+    def test_vj_photo_falls_back_to_url(self):
+        with tempfile.TemporaryDirectory() as tmp, override_settings(MEDIA_ROOT=tmp):
+            vj = VJ.objects.create(
+                name="VJ Test", slug="vj-test",
+                photo="https://cdn.example.com/vj.jpg", photo_file="vjs/missing.jpg",
+            )
+            self.assertEqual(vj.photo_url, "https://cdn.example.com/vj.jpg")
 
 
 # --------------------------------------------------------------------------- #
