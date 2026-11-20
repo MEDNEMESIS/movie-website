@@ -378,7 +378,9 @@ def password_reset_request(request):
         return generic
     uid = urlsafe_base64_encode(force_bytes(user.pk))
     token = default_token_generator.make_token(user)
-    base = request.build_absolute_uri("/").rstrip("/")
+    # SITE_URL fixes the link for emails (e.g. https://fenatulabe.com); otherwise
+    # it follows whatever host the request arrived on.
+    base = settings.SITE_URL or request.build_absolute_uri("/").rstrip("/")
     link = f"{base}/reset-password.html?uid={uid}&token={token}"
     minutes = max(1, settings.PASSWORD_RESET_TIMEOUT // 60)
     try:

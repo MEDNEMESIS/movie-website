@@ -1144,3 +1144,12 @@ class PasswordResetTests(TestCase):
             resp = self.request_reset()
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json(), {"ok": True})
+
+    @override_settings(SITE_URL="https://fenatulabe.com")
+    def test_link_uses_site_url_when_set(self):
+        self.request_reset()
+        self.assertIn("https://fenatulabe.com/reset-password.html?", mail.outbox[0].body)
+
+    def test_link_follows_request_host_when_site_url_empty(self):
+        self.request_reset()
+        self.assertIn("http://127.0.0.1/reset-password.html?", mail.outbox[0].body)

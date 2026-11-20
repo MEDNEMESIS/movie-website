@@ -101,6 +101,10 @@ USE_TZ = True
 
 LOGIN_URL = "/login.html"
 
+# Public base URL used in outgoing emails (password-reset links). Leave empty to
+# reuse the host of the incoming request. Example: https://fenatulabe.com
+SITE_URL = os.getenv("SITE_URL", "").strip().rstrip("/")
+
 # Site logins stay signed in until the user clicks Sign out (cookie lifetime cap).
 SESSION_LIFETIME_DAYS = int(os.getenv("SESSION_LIFETIME_DAYS", "365"))
 

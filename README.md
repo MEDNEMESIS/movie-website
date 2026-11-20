@@ -427,6 +427,7 @@ EMAIL_HOST_PASSWORD=your-smtp-password
 DEFAULT_FROM_EMAIL=Fena Tulabe <no-reply@your-domain.com>
 PASSWORD_RESET_TIMEOUT=3600
 EMAIL_TIMEOUT=15
+SITE_URL=https://your-domain.com
 ```
 
 If the SMTP server is unreachable or rejects the credentials, the request still returns
@@ -690,6 +691,7 @@ SECURE_SSL_REDIRECT=True
 | `PASSWORD_RESET_TIMEOUT` | No | `3600` | Reset-link lifetime in seconds |
 | `SESSION_LIFETIME_DAYS` | No | `365` | How long a "Remember me" login lasts; without it the session ends when the browser closes |
 | `EMAIL_TIMEOUT` | No | `15` | Seconds to wait on SMTP before giving up (keeps serverless requests fast) |
+| `SITE_URL` | No | empty | Base URL in emailed reset links, e.g. `https://fenatulabe.com`. Empty = use the request's host |
 | `BUNNY_LIBRARY_ID` | Yes (admin uploads) | empty | Bunny dashboard → Stream → library → API |
 | `BUNNY_API_KEY` | Yes (admin uploads) | empty | Bunny Stream `AccessKey` for the same library |
 | `BUNNY_CDN_HOSTNAME` | No | empty | Pull-zone hostname; reserved for future direct MP4 URLs |
