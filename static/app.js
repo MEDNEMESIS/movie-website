@@ -662,27 +662,148 @@ function showMessage(id, text, type) {
   el.textContent = text;
 }
 
-function renderHome() {
-  const featured = MOVIES.find((m) => m.featured) || MOVIES[0];
-  const featuredEl = document.getElementById("featured");
-  if (!featured) {
-    if (featuredEl) {
-      featuredEl.innerHTML = `<div class="featured-kicker">Fena Tulabe</div><h2 class="featured-heading">No titles yet</h2><p class="featured-desc">Add a movie in Django Admin to populate this page.</p>`;
-    }
+const FEATURED_INTERVAL_MS = 7000;
+
+function featuredSlides() {
+  const slides = [];
+  const add = (list) => {
+    list.forEach((movie) => {
+      if (slides.length >= 5) return;
+      if (!movie.backdrop || slides.some((s) => s.id === movie.id)) return;
+      slides.push(movie);
+    });
+  };
+  add(MOVIES.filter((m) => m.featured));
+  add(moviesByTag("popular"));
+  add(moviesByTag("new"));
+  add(MOVIES);
+  return slides;
+}
+
+function featuredSlideMarkup(movie) {
+  return `
+    <div class="featured-kicker">Now on Fena Tulabe</div>
+    <h2 class="featured-heading">${escapeHtml(movie.title)}</h2>
+    <div class="featured-meta"><span>${escapeHtml(String(movie.year))}</span><span>${escapeHtml(movie.runtime)}</span><span>${movie.rating} ★</span></div>
+    <p class="featured-desc">${escapeHtml(movie.desc)}</p>
+    <div class="featured-actions">
+      <a class="featured-button" href="watch.html?id=${movie.id}">WATCH</a>
+      <a class="btn ghost" href="details.html?id=${movie.id}">Details</a>
+    </div>`;
+}
+
+function renderFeatured() {
+  const el = document.getElementById("featured");
+  if (!el) return;
+  if (el._featuredStop) {
+    el._featuredStop();
+    el._featuredStop = null;
+  }
+  const slides = featuredSlides();
+  if (!slides.length) {
+    el.innerHTML = `<div class="featured-inner"><div class="featured-kicker">Fena Tulabe</div><h2 class="featured-heading">No titles yet</h2><p class="featured-desc">Add a movie in Django Admin to populate this page.</p></div>`;
     return;
   }
-  if (featuredEl) {
-    featuredEl.style.background = `linear-gradient(to bottom, rgba(0,0,0,0.15), #151515), url('${featured.backdrop}')`;
-    featuredEl.innerHTML = `
-      <div class="featured-kicker">Now on Fena Tulabe</div>
-      <h2 class="featured-heading">${featured.title}</h2>
-      <div class="featured-meta"><span>${featured.year}</span><span>${featured.runtime}</span><span>${featured.rating} ★</span></div>
-      <p class="featured-desc">${featured.desc}</p>
-      <div class="featured-actions">
-        <a class="featured-button" href="watch.html?id=${featured.id}">WATCH</a>
-        <a class="btn ghost" href="details.html?id=${featured.id}">Details</a>
-      </div>`;
-  }
+  const backdropCss = (movie) => {
+    const url = String(movie.backdrop || "");
+    if (!/^(https?:\/\/|\/)/i.test(url)) return "";
+    const safe = url.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+    return `linear-gradient(to right, rgba(0,0,0,0.82) 0%, rgba(0,0,0,0.5) 45%, rgba(0,0,0,0.12) 78%), linear-gradient(to top, #151515 0%, rgba(21,21,21,0) 55%), url('${safe}')`;
+  };
+
+  el.innerHTML = `
+    <div class="featured-bg" aria-hidden="true"></div>
+    <div class="featured-bg" aria-hidden="true"></div>
+    <div class="featured-inner">
+      <div class="featured-copy">${featuredSlideMarkup(slides[0])}</div>
+      ${
+        slides.length > 1
+          ? `<div class="featured-controls">
+              <div class="featured-dots" role="group" aria-label="Featured titles">
+                ${slides
+                  .map(
+                    (movie, i) =>
+                      `<button type="button" class="featured-dot ${i === 0 ? "is-active" : ""}" data-slide="${i}" aria-label="Show ${escapeHtml(movie.title)}" ${
+                        i === 0 ? 'aria-current="true"' : ""
+                      }></button>`
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }
+    </div>`;
+
+  const layers = [...el.querySelectorAll(".featured-bg")];
+  const copy = el.querySelector(".featured-copy");
+  const dots = [...el.querySelectorAll(".featured-dot")];
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let index = 0;
+  let timer = null;
+  let copyTimer = null;
+
+  layers[0].style.background = backdropCss(slides[0]);
+  layers[0].classList.add("is-active");
+
+  const applyCopy = () => {
+    clearTimeout(copyTimer);
+    copyTimer = null;
+    copy.innerHTML = featuredSlideMarkup(slides[index]);
+    copy.classList.remove("is-leaving");
+  };
+
+  const go = (next) => {
+    if (next === index) return;
+    index = (next + slides.length) % slides.length;
+    const active = layers.find((layer) => layer.classList.contains("is-active"));
+    const idle = layers.find((layer) => layer !== active);
+    idle.style.background = backdropCss(slides[index]);
+    idle.classList.add("is-active");
+    active.classList.remove("is-active");
+    dots.forEach((dot, i) => {
+      dot.classList.toggle("is-active", i === index);
+      if (i === index) dot.setAttribute("aria-current", "true");
+      else dot.removeAttribute("aria-current");
+    });
+    if (reduced) {
+      applyCopy();
+    } else {
+      copy.classList.add("is-leaving");
+      copyTimer = setTimeout(applyCopy, 220);
+    }
+  };
+
+  const schedule = () => {
+    clearInterval(timer);
+    if (slides.length < 2) return;
+    timer = setInterval(() => {
+      if (!document.hidden) go(index + 1);
+    }, FEATURED_INTERVAL_MS);
+  };
+
+  const onVisibilityChange = () => {
+    if (!document.hidden) schedule();
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  el._featuredStop = () => {
+    clearInterval(timer);
+    clearTimeout(copyTimer);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+  };
+
+  dots.forEach((dot) => {
+    dot.addEventListener("click", () => {
+      go(Number(dot.dataset.slide));
+      schedule();
+    });
+  });
+
+  schedule();
+}
+
+function renderHome() {
+  renderFeatured();
 
   const rows = [
     ["New releases", moviesByTag("new"), "movies.html?tag=new"],

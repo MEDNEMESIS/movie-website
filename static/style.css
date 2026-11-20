@@ -403,6 +403,8 @@ img {
 }
 
 .featured-content {
+  position: relative;
+  overflow: hidden;
   min-height: 52vh;
   padding: 70px 50px;
   background-size: cover !important;
@@ -410,6 +412,89 @@ img {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+}
+
+/* Hero slideshow: two stacked background layers crossfade, the copy fades
+   out/in between titles, and the controls stay put so nothing jumps. */
+.featured-bg {
+  position: absolute;
+  inset: 0;
+  background-size: cover !important;
+  background-position: center !important;
+  opacity: 0;
+  transition: opacity 0.9s ease;
+  pointer-events: none;
+}
+
+.featured-bg.is-active {
+  opacity: 1;
+}
+
+.featured-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  flex: 1;
+  min-width: 0;
+}
+
+.featured-copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.featured-copy.is-leaving {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.featured-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 22px;
+}
+
+.featured-dots {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.featured-dot {
+  width: 26px;
+  height: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  transition: background 0.2s ease, width 0.2s ease;
+}
+
+.featured-dot:hover {
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.featured-dot.is-active {
+  width: 38px;
+  background: #4dbf00;
+}
+
+.featured-dot:focus-visible {
+  outline: 2px solid #4dbf00;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .featured-bg,
+  .featured-copy {
+    transition: none;
+  }
 }
 
 /* Themed containers inherit dark text in light mode, but heroes sit on dark
@@ -1606,8 +1691,8 @@ body.light-mode .auth-card {
   }
 
   .info-pills,
-  .featured-meta,
-  .featured-actions {
+  .details-hero .featured-meta,
+  .details-hero .featured-actions {
     justify-content: center;
   }
 }
