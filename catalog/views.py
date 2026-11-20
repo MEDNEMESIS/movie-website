@@ -49,12 +49,13 @@ def _paywall():
 
 
 def _strip_stream(payload, request):
-    """Hide the player URL from anyone without active access; keep the catalogue browsable."""
+    """Hide the player URLs from anyone without active access; keep the catalogue browsable."""
     if billing.has_access(request.user):
         payload["locked"] = False
     else:
         payload["locked"] = True
         payload["embed_url"] = None
+        payload["hls_url"] = None
     return payload
 
 

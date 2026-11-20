@@ -1,8 +1,13 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Watch | Fena Tulabe{% endblock %}
 {% block page %}watch{% endblock %}
 
 {% block content %}
 <div class="page" id="player"></div>
+{% endblock %}
+
+{% block scripts %}
+<script>window.FENA_HLS_URL = "{% static 'hls.min.js' %}?v=1";</script>
 {% endblock %}

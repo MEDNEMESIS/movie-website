@@ -1004,31 +1004,6 @@ function renderDetails() {
   }
 }
 
-function playerMarkup(movie) {
-  if (movie.stream_ready && movie.embed_url) {
-    return `
-      <div class="player-shell">
-        <iframe
-          src="${movie.embed_url}?autoplay=true"
-          loading="lazy"
-          allow="accelerometer;gyroscope;autoplay;encrypted-media;picture-in-picture;fullscreen;"
-          allowfullscreen></iframe>
-      </div>`;
-  }
-  const status = movie.stream_status && movie.stream_status !== "Not uploaded"
-    ? `${movie.stream_status}${movie.encode_progress ? ` · ${movie.encode_progress}% encoded` : ""}`
-    : "This title is waiting for a Bunny Stream upload from Django Admin.";
-  return `
-    <div class="player-shell">
-      <img src="${movie.backdrop}" alt="">
-      <div class="player-overlay">
-        <i class="fas fa-play-circle"></i>
-        <h2>${movie.title}</h2>
-        <p class="muted">${status}</p>
-      </div>
-    </div>`;
-}
-
 async function renderWatch() {
   const box = document.getElementById("player");
   if (!box) return;
@@ -1066,6 +1041,7 @@ async function renderWatch() {
     target = {
       ...movie,
       embed_url: episode.embed_url,
+      hls_url: episode.hls_url,
       stream_ready: episode.stream_ready,
       stream_status: episode.stream_status,
       encode_progress: episode.encode_progress,
@@ -1085,7 +1061,7 @@ async function renderWatch() {
 
   const cast = movie.cast || [];
   box.innerHTML = `
-    ${playerMarkup(target)}
+    ${FenaPlayer.markup(target)}
     <div class="page" style="padding-top:20px">
       <h1>${heading}</h1>
       <p class="page-sub">${movie.year} · ${subRuntime} · ${movie.rating} ★</p>
@@ -1105,6 +1081,7 @@ async function renderWatch() {
       }
     </div>
     ${picker}`;
+  FenaPlayer.mount(box);
 }
 
 function renderSearch() {

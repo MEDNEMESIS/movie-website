@@ -26,6 +26,19 @@ def _image_url(file_field, fallback):
     return fallback
 
 
+def _hls_url(video_id, ready):
+    """Direct Bunny Stream HLS playlist, served from the library's pull zone.
+
+    The website's custom player needs the raw stream rather than the embed
+    iframe so phones can enter a true fullscreen. Without BUNNY_CDN_HOSTNAME
+    the player falls back to Bunny's iframe.
+    """
+    host = settings.BUNNY_CDN_HOSTNAME
+    if not (ready and video_id and host):
+        return ""
+    return f"https://{host.split('//')[-1].strip('/')}/{video_id}/playlist.m3u8"
+
+
 class VJ(models.Model):
     """A translator/narrator who voices titles. Applications are reviewed before going public."""
 
@@ -197,6 +210,10 @@ class Movie(models.Model):
             return ""
         return f"https://player.mediadelivery.net/embed/{self.library_id}/{self.bunny_video_id}"
 
+    @property
+    def hls_url(self):
+        return _hls_url(self.bunny_video_id, self.stream_ready)
+
     def to_api(self):
         return {
             "id": self.slug,
@@ -215,6 +232,7 @@ class Movie(models.Model):
             "vj": self.vj.summary() if self.vj and self.vj.is_public else None,
             "cast": [member.to_api() for member in self.cast.all()],
             "embed_url": self.embed_url,
+            "hls_url": self.hls_url,
             "stream_ready": self.stream_ready,
             "encode_progress": self.encode_progress,
             "stream_status": self.get_stream_status_display(),
@@ -295,6 +313,10 @@ class Episode(models.Model):
             return ""
         return f"https://player.mediadelivery.net/embed/{self.library_id}/{self.bunny_video_id}"
 
+    @property
+    def hls_url(self):
+        return _hls_url(self.bunny_video_id, self.stream_ready)
+
     def to_api(self):
         return {
             "id": self.pk,
@@ -304,6 +326,7 @@ class Episode(models.Model):
             "desc": self.description,
             "runtime": self.runtime,
             "embed_url": self.embed_url,
+            "hls_url": self.hls_url,
             "stream_ready": self.stream_ready,
             "encode_progress": self.encode_progress,
             "stream_status": self.get_stream_status_display(),

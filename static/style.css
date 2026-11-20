@@ -3754,3 +3754,284 @@ body.light-mode .landing-final {
     transition: none;
   }
 }
+
+/* --- Bunny Stream player: custom shell, phone-ready fullscreen --- */
+
+.fena-player {
+  background: #000;
+  outline: none;
+}
+
+.fena-player.has-error .fena-big-play,
+.fena-player.has-error .fena-controls {
+  display: none;
+}
+
+.fena-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+
+.fena-big-play {
+  position: relative;
+  z-index: 2;
+  width: 72px;
+  height: 72px;
+  padding: 0 0 0 4px;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(77, 191, 0, 0.94);
+  color: #fff;
+  font-size: 26px;
+  cursor: pointer;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+.fena-big-play:hover {
+  transform: scale(1.06);
+}
+
+.fena-player.is-playing .fena-big-play {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fena-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  padding: 30px 14px 12px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.9), rgba(0, 0, 0, 0.45) 55%, transparent);
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.fena-player.show-controls .fena-controls,
+.fena-player:focus-within .fena-controls {
+  opacity: 1;
+  transform: none;
+}
+
+.fena-seek-wrap {
+  position: relative;
+  height: 20px;
+  display: flex;
+  align-items: center;
+}
+
+.fena-seek {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  overflow: hidden;
+}
+
+.fena-buffer,
+.fena-played {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+}
+
+.fena-buffer {
+  background: rgba(255, 255, 255, 0.38);
+}
+
+.fena-played {
+  background: #4dbf00;
+}
+
+.fena-seek-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.fena-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #fff;
+}
+
+.fena-btn {
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #fff;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.fena-btn:hover,
+.fena-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.fena-speed {
+  width: auto;
+  min-width: 38px;
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fena-time {
+  font-size: 12px;
+  color: #dcdcdc;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fena-grow {
+  flex: 1;
+}
+
+.fena-volume {
+  width: 74px;
+  accent-color: #4dbf00;
+  cursor: pointer;
+}
+
+.fena-spinner {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.fena-spinner[hidden] {
+  display: none;
+}
+
+.fena-spinner span {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #4dbf00;
+  animation: fena-spin 0.8s linear infinite;
+}
+
+@keyframes fena-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.fena-error {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.84);
+  color: #eee;
+}
+
+.fena-error[hidden] {
+  display: none;
+}
+
+.fena-error i {
+  font-size: 34px;
+  color: #4dbf00;
+}
+
+.fena-error p {
+  margin: 0;
+}
+
+.fena-embed-fs {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.fena-embed-fs:hover {
+  background: #4dbf00;
+}
+
+/* In-app browsers can refuse both fullscreen APIs; this still fills the screen. */
+.fena-player.is-faux-fullscreen,
+.fena-embed.is-faux-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
+  aspect-ratio: auto;
+}
+
+body.player-fs-open {
+  overflow: hidden;
+}
+
+@media (hover: none) {
+  .fena-volume {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .fena-btn {
+    width: 42px;
+    height: 42px;
+  }
+}
+
+@media only screen and (max-width: 640px) {
+  /* Watching is edge-to-edge on a phone; the page padding is 16px here. */
+  .fena-player,
+  .fena-embed {
+    margin-left: -16px;
+    margin-right: -16px;
+    width: calc(100% + 32px);
+    border-radius: 0;
+  }
+}

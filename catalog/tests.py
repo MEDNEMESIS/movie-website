@@ -1331,3 +1331,50 @@ class PasswordResetTests(TestCase):
     def test_link_follows_request_host_when_site_url_empty(self):
         self.request_reset()
         self.assertIn("http://127.0.0.1/reset-password.html?", mail.outbox[0].body)
+
+
+class StreamURLTests(TestCase):
+    """The custom player needs a direct HLS playlist; the iframe stays the fallback."""
+
+    def setUp(self):
+        self.movie = Movie.objects.create(
+            slug="hls-film",
+            title="HLS Film",
+            year=2024,
+            runtime="1h",
+            description="d",
+            genres=["Drama"],
+            is_published=True,
+            bunny_video_id="abc-123",
+            bunny_library_id="42",
+            stream_status=Movie.StreamStatus.READY,
+        )
+
+    @override_settings(BUNNY_CDN_HOSTNAME="vz-demo.b-cdn.net")
+    def test_hls_url_points_at_the_pull_zone(self):
+        self.assertEqual(self.movie.hls_url, "https://vz-demo.b-cdn.net/abc-123/playlist.m3u8")
+        self.assertEqual(self.movie.to_api()["hls_url"], self.movie.hls_url)
+
+    @override_settings(BUNNY_CDN_HOSTNAME="https://vz-demo.b-cdn.net/")
+    def test_host_tolerates_scheme_and_trailing_slash(self):
+        self.assertEqual(self.movie.hls_url, "https://vz-demo.b-cdn.net/abc-123/playlist.m3u8")
+
+    @override_settings(BUNNY_CDN_HOSTNAME="")
+    def test_no_direct_url_without_pull_zone(self):
+        self.assertEqual(self.movie.hls_url, "")
+
+    @override_settings(BUNNY_CDN_HOSTNAME="vz-demo.b-cdn.net")
+    def test_unencoded_video_has_no_direct_url(self):
+        self.movie.stream_status = Movie.StreamStatus.PROCESSING
+        self.movie.save(update_fields=["stream_status"])
+        self.assertEqual(self.movie.hls_url, "")
+
+    @override_settings(BUNNY_CDN_HOSTNAME="vz-demo.b-cdn.net")
+    def test_locked_catalogue_hides_every_stream_url(self):
+        user = make_user(email="noaccess@example.com")
+        self.client.force_login(user)
+        body = self.client.get("/api/movies/").json()
+        item = next(m for m in body if m["id"] == "hls-film")
+        self.assertTrue(item["locked"])
+        self.assertIsNone(item["embed_url"])
+        self.assertIsNone(item["hls_url"])

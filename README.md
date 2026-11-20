@@ -92,7 +92,7 @@ BUNNY_LIBRARY_ID=103492                 # Stream → your library → API
 BUNNY_API_KEY=0573f0ac-xxxx-xxxx-xxxx   # Stream → your library → API (AccessKey)
 
 # Optional
-BUNNY_CDN_HOSTNAME=vz-12345678-9ab.b-cdn.net   # your library's pull-zone hostname (reserved for future direct-MP4 URLs)
+BUNNY_CDN_HOSTNAME=vz-12345678-9ab.b-cdn.net   # your library's pull-zone hostname (custom player streams HLS from here)
 BUNNY_WEBHOOK_SECRET=some-long-random-string   # shared secret for /api/bunny/webhook/ (see §8)
 ```
 
@@ -100,10 +100,12 @@ BUNNY_WEBHOOK_SECRET=some-long-random-string   # shared secret for /api/bunny/we
 |---|---|---|
 | `BUNNY_LIBRARY_ID` | `settings.BUNNY_LIBRARY_ID` → `bunny.py` | Target library for create/upload/get calls |
 | `BUNNY_API_KEY` | `settings.BUNNY_API_KEY` → `bunny.py` | `AccessKey` header for every Stream API call |
-| `BUNNY_CDN_HOSTNAME` | `settings.BUNNY_CDN_HOSTNAME` | Reserved; not required today |
+| `BUNNY_CDN_HOSTNAME` | `settings.BUNNY_CDN_HOSTNAME` → `Movie.hls_url` | Pull-zone hostname for the custom player's HLS playlist; without it the site falls back to Bunny's iframe player |
 | `BUNNY_WEBHOOK_SECRET` | `catalog/views.py:bunny_webhook` | Rejects webhook calls that don't present the secret |
 
 **Restart the dev server after editing `.env`** (settings are read at startup).
+
+The custom player (`static/player.js`) streams `https://<BUNNY_CDN_HOSTNAME>/<videoId>/playlist.m3u8`. If the library has Stream **Token Authentication** enabled, those playlist URLs need signed tokens — disable token auth for the pull zone or add signing to `_hls_url()` in `catalog/models.py`. Without `BUNNY_CDN_HOSTNAME` the watch page keeps using Bunny's iframe, with a fullscreen button that works on Android and falls back to a fixed-position view where the browser blocks fullscreen.
 
 Quick sanity check that Django can talk to Bunny:
 
