@@ -186,6 +186,10 @@ JAZZMIN_UI_TWEAKS = {
 
 # Behind nginx terminating HTTPS, tell Django the original scheme and harden cookies.
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Django's default ("same-origin") strips the Referer on cross-origin requests,
+# which Bunny's pull zone rejects with 403 for the custom player's HLS requests.
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
