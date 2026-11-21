@@ -4,6 +4,7 @@ import logging
 import secrets
 import uuid
 from datetime import timedelta
+from functools import wraps
 from urllib.parse import urlencode
 
 import requests
@@ -31,7 +32,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
-from . import billing, bunny, pesapal
+from . import billing, bunny, pesapal, remember
 from .email_validation import EmailValidationError, validate_signup_email
 from .middleware import enforce_device_limit
 from .models import (
@@ -66,19 +67,40 @@ def _paywall():
 
 
 def _begin_session(request, remember):
-    """Stamp a fresh sign-in for SessionIdleTimeoutMiddleware.
+    """Stamp a fresh password-authenticated sign-in.
 
-    The session itself keeps Django's rolling expiry; fena_login_at is the fixed
-    anchor the middleware uses to enforce the overall lifetime cap.
+    The session cookie is always a browser-session cookie. Persistence lives in
+    the separate rotating remember cookie, so fena_login_at still anchors the
+    12-hour absolute cap.
     """
     now = timezone.now().timestamp()
     request.session["fena_login_at"] = now
     request.session["fena_last_seen"] = now
     request.session["fena_remember"] = bool(remember)
-    if remember:
-        request.session.set_expiry(settings.SESSION_REMEMBER_DAYS * 24 * 60 * 60)
-    else:
-        request.session.set_expiry(0)
+    request.session["fena_auth_level"] = "password"
+    request.session["fena_password_at"] = now
+    request.session.set_expiry(0)
+
+
+def _needs_reauth(request):
+    return request.session.get("fena_auth_level") == "remember"
+
+
+def _reauth_denied():
+    return JsonResponse(
+        {"error": "Confirm your password to continue.", "reauth": True},
+        status=403,
+    )
+
+
+def reauth_required(view):
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if _needs_reauth(request):
+            return _reauth_denied()
+        return view(request, *args, **kwargs)
+
+    return wrapper
 
 
 def _client_ip(request):
@@ -574,9 +596,29 @@ def login_view(request):
                 status=403,
             )
         return _json_error("No matching Fena Tulabe account. Check your details or sign up.", 401)
+    request.fena_remember_login = bool(data.get("remember"))
     login(request, user)
     _begin_session(request, remember=bool(data.get("remember")))
     return JsonResponse(_me(user))
+
+
+@never_cache
+@login_required
+@require_http_methods(["POST"])
+def reauth(request):
+    """Raise a remember-restored session back to password trust."""
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    if _throttled("reauth-ip", _client_ip(request), 10, 300) or _throttled(
+        "reauth-user", request.user.pk, 5, 300
+    ):
+        return _json_error("Too many attempts. Wait a few minutes and try again.", 429)
+    if not request.user.check_password(data.get("password") or ""):
+        return _json_error("That password isn't correct.", 403)
+    request.session["fena_auth_level"] = "password"
+    request.session["fena_password_at"] = timezone.now().timestamp()
+    return JsonResponse({"ok": True})
 
 
 @require_http_methods(["POST"])
@@ -956,6 +998,7 @@ def device_list(request):
 
 @login_required
 @require_http_methods(["POST"])
+@reauth_required
 def device_revoke(request, pk):
     try:
         device = request.user.devices.get(pk=pk)
@@ -964,6 +1007,7 @@ def device_revoke(request, pk):
     if device.session_key == request.session.session_key:
         return _json_error("Use log out to end this session.", 400)
     Session.objects.filter(session_key=device.session_key).delete()
+    remember.revoke_session(device.session_key)
     device.delete()
     return JsonResponse({"ok": True})
 
@@ -1035,6 +1079,7 @@ def password_reset_confirm(request):
         return _json_error("This reset link is invalid or has expired.", 400)
     user.set_password(password)
     user.save(update_fields=["password"])
+    remember.revoke_all(user)
     return JsonResponse({"ok": True})
 
 
@@ -1075,6 +1120,7 @@ def watchlist_remove(request, slug):
 
 @login_required
 @require_http_methods(["POST"])
+@reauth_required
 def profile_update(request):
     data = _json_body(request)
     if data is None:
@@ -1086,10 +1132,13 @@ def profile_update(request):
     if User.objects.filter(email=email).exclude(pk=request.user.pk).exists():
         return _json_error("That email already has a Fena Tulabe account.")
     user = request.user
+    email_changed = user.email.lower() != email
     user.first_name = name
     user.email = email
     user.username = email
     user.save(update_fields=["first_name", "email", "username"])
+    if email_changed:
+        remember.revoke_all(user)
     return JsonResponse(_me(user))
 
 
@@ -1143,6 +1192,7 @@ def billing_me(request):
 
 @login_required
 @require_http_methods(["POST"])
+@reauth_required
 def billing_checkout(request):
     data = _json_body(request)
     if data is None:

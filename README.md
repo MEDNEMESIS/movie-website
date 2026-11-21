@@ -488,6 +488,72 @@ How it works (`catalog/views.py`):
   moment the password changes — i.e. each link is single-use and expires after
   `PASSWORD_RESET_TIMEOUT` seconds (default 3600).
 
+### Admin password reset
+
+The admin login page has its own **Forgotten your password?** link leading to
+`/admin/password_reset/`. It uses Django's token-based reset views (`catalog/admin_auth.py`, routes
+in `config/urls.py`), so links are single-use and expire with `PASSWORD_RESET_TIMEOUT`:
+
+| Step | URL |
+|---|---|
+| Ask for a link | `GET/POST /admin/password_reset/` |
+| Confirmation sent | `GET /admin/password_reset/done/` |
+| Choose a new password | `GET/POST /admin/reset/<uidb64>/<token>/` |
+
+* Only addresses on **staff** accounts receive mail; a viewer's email is silently ignored, and the
+  page always shows the same generic "check your inbox" answer.
+* The email subject is "Reset your Fena Tulabe admin password" and the link uses `SITE_URL` when
+  set (otherwise the request host), like the site flow.
+* Saving a new password redirects to `/admin/login/?reset=1`, which shows a success notice. The
+  password-change signal revokes all remember-me tokens for the account, so remembered admin
+  browsers must sign in again.
+* The reset pages are exempt from the remember-me middleware, so a browser that still holds an
+  old `admin_remember_me` cookie can complete a reset instead of being bounced to the login form.
+
+### Viewing the live site
+
+Signed-in staff see a **View live site** link in the admin top bar
+(`JAZZMIN_SETTINGS["topmenu_links"]`). It opens `/` in a new tab — the public site exactly as
+anonymous viewers get it. To check a subscriber's experience, sign in on the site with that
+account.
+
+### Sessions and "Remember me"
+
+Signing in always issues a **browser-session cookie** (`sessionid`): no `Max-Age`, ended by the
+browser, after 30 minutes without a request, or 12 hours at most. Ticking **Remember me** adds a
+second cookie whose only job is to start a fresh short session after the browser closes:
+
+| | Remember me unchecked | Remember me checked |
+|---|---|---|
+| Cookies | `sessionid` | `sessionid` + `remember_me` (site) or `admin_remember_me` (admin) |
+| Session lifetime | browser close, 30 min idle, 12 h cap | same short session; the remember cookie lasts 30 days |
+| Trust level | password | restored sessions are low-trust until the password is re-entered |
+
+The remember cookie is `selector.validator` (`catalog/remember.py`). Only a SHA-256 digest of the
+validator is stored in `RememberToken`, never the value itself. Every restore rotates the
+validator; the previous digest stays valid for two minutes so parallel tab loads do not count as
+reuse. A valid selector with an unknown validator revokes every remember token for that account,
+which is the theft-detection signal. Logging out, changing the password, changing the email, or
+revoking a device deletes the matching tokens.
+
+The site and the admin have separate remember cookies, so logging out of one does not end the
+other. Requests made from a restored session are marked `fena_auth_level = "remember"`:
+
+* `POST /api/profile/`, `POST /api/billing/checkout/` and `POST /api/auth/devices/<id>/revoke/`
+  reply `403 {"reauth": true}`; the page shows a **Confirm your password** dialog, posts it to
+  `POST /api/auth/reauth/` `{password}`, and retries. Reauth is rate-limited per IP and account.
+* Any unsafe request under `/admin/` from a restored admin session (except the login and logout
+  views) is signed out and redirected to `/admin/login/?reauth=1&next=…`, so staff must enter
+  their password again before saving anything. Admin logouts and password changes revoke the
+  `admin_remember_me` token.
+
+To force every remembered browser to sign in again after an incident, delete that account's
+`RememberToken` rows in the shell:
+
+```python
+python manage.py shell -c "from catalog.models import RememberToken; RememberToken.objects.filter(user_id=<id>).delete()"
+```
+
 ### Email configuration
 
 `.env` controls the mail backend (`config/settings.py`):
@@ -831,9 +897,10 @@ SECURE_SSL_REDIRECT=True
 | `EMAIL_OTP_RESEND_SECONDS` | No | `60` | Minimum seconds between code emails for the same pending account |
 | `EMAIL_DNS_CHECK` | No | `True` | Reject signup domains whose MX lookup fails; resolver outages still fail open |
 | `EMAIL_SIGNUP_RATE_PER_HOUR` | No | `10` | Signup attempts allowed per IP per hour |
-| `SESSION_IDLE_MINUTES` | No | `20` | Minutes of inactivity before a sign-in without "Remember me" ends. While the video is playing the idle clock is paused; pausing/leaving the player resumes it |
-| `SESSION_ABSOLUTE_DAYS` | No | `7` | Longest a non-remembered sign-in can last, even with constant activity (also applies while watching) |
-| `SESSION_REMEMBER_DAYS` | No | `30` | How long a "Remember me" sign-in lasts (no idle timeout) |
+| `SESSION_IDLE_MINUTES` | No | `30` | Minutes without a request before any session ends, remembered or not. The player heartbeat pauses the idle clock while watching |
+| `SESSION_ABSOLUTE_HOURS` | No | `12` | Longest a session can last, even with constant activity (applies while watching too); persistence comes from the remember cookie, not a long session cookie |
+| `SESSION_REMEMBER_DAYS` | No | `30` | Lifetime of the `remember_me` / `admin_remember_me` cookie and its stored token |
+| `REMEMBER_TOKEN_GRACE_SECONDS` | No | `120` | How long the previous validator is still accepted right after rotation (parallel tab loads); after this a mismatch is treated as token theft |
 | `ADMIN_SESSION_IDLE_MINUTES` | No | `15` | Minutes of inactivity before a staff `/admin/` session is signed out |
 | `WATCH_LEASE_SECONDS` | No | `180` | How long the player's heartbeat keeps the idle timeout paused after the last playback ping. The player pings every 60 s while playing, so a dropped heartbeat still leaves ~3 minutes before the idle clock matters |
 | `MAX_SIGNED_IN_DEVICES` | No | `5` | Devices that can stay signed in to one account at once; a new sign-in beyond the limit ends the least recently used session |

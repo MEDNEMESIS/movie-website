@@ -43,6 +43,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "catalog.middleware.SplitAdminSessionMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "catalog.middleware.RememberMeMiddleware",
     "catalog.middleware.SessionIdleTimeoutMiddleware",
     "catalog.middleware.DeviceSessionMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
@@ -117,14 +118,19 @@ EMAIL_OTP_MAX_ATTEMPTS = int(os.getenv("EMAIL_OTP_MAX_ATTEMPTS", "5"))
 EMAIL_OTP_RESEND_SECONDS = int(os.getenv("EMAIL_OTP_RESEND_SECONDS", "60"))
 EMAIL_SIGNUP_RATE_PER_HOUR = int(os.getenv("EMAIL_SIGNUP_RATE_PER_HOUR", "10"))
 
-# Session timeouts. Without "remember me" a sign-in ends after 20 minutes with
-# no requests (the player sends a heartbeat while watching) and never lasts more
-# than 7 days. "Remember me" lasts 30 days. Staff /admin/ sessions idle out
-# after 15 minutes. Override with the matching environment variables.
-SESSION_IDLE_MINUTES = int(os.getenv("SESSION_IDLE_MINUTES", "20"))
-SESSION_ABSOLUTE_DAYS = int(os.getenv("SESSION_ABSOLUTE_DAYS", "7"))
+# Two-cookie sign-in. The session cookie is always a browser-session cookie
+# (no Max-Age), ends after 30 minutes without a request and never lives more
+# than 12 hours. "Remember me" adds a separate HttpOnly token cookie with a
+# rotating selector/validator value that lasts 30 days and silently starts a
+# fresh, low-trust session after the browser closes. Staff /admin/ sessions
+# idle out after 15 minutes. Override with the matching environment variables.
+SESSION_IDLE_MINUTES = int(os.getenv("SESSION_IDLE_MINUTES", "30"))
+SESSION_ABSOLUTE_HOURS = int(os.getenv("SESSION_ABSOLUTE_HOURS", "12"))
 SESSION_REMEMBER_DAYS = int(os.getenv("SESSION_REMEMBER_DAYS", "30"))
 ADMIN_SESSION_IDLE_MINUTES = int(os.getenv("ADMIN_SESSION_IDLE_MINUTES", "15"))
+# A remember token may be replayed once within this window right after rotation
+# (parallel tab loads), after which a mismatch is treated as token theft.
+REMEMBER_TOKEN_GRACE_SECONDS = int(os.getenv("REMEMBER_TOKEN_GRACE_SECONDS", "120"))
 # The player renews this short lease every minute; while it is fresh the idle
 # clock is paused, so a film longer than the idle window never signs anyone out.
 WATCH_LEASE_SECONDS = int(os.getenv("WATCH_LEASE_SECONDS", "180"))
@@ -200,6 +206,14 @@ JAZZMIN_SETTINGS = {
     "welcome_sign": "Welcome to Fena Tulabe",
     "copyright": "Fena Tulabe",
     "search_model": ["catalog.Movie"],
+    "topmenu_links": [
+        # Opens the public site exactly as viewers get it, in a new tab.
+        {"name": "View live site", "url": "/", "new_window": True, "icon": "fas fa-globe"},
+    ],
+    # Same link in the avatar menu, which stays visible on narrow screens.
+    "usermenu_links": [
+        {"name": "View live site", "url": "/", "new_window": True, "icon": "fas fa-globe"},
+    ],
     "navigation": [
         {"name": "Catalog", "icon": "fas fa-film", "models": ["catalog.Movie", "catalog.VJ"]},
         {"name": "Billing", "icon": "fas fa-credit-card", "models": ["catalog.Plan", "catalog.Subscription", "catalog.MovieDownload", "catalog.Payment"]},

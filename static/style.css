@@ -1564,6 +1564,73 @@ body.light-mode .form-notice {
   border: 1px solid #f0d79a;
 }
 
+.reauth-dialog {
+  margin: auto;
+  width: min(360px, 92vw);
+  padding: 22px;
+  border: 1px solid #333;
+  border-radius: 14px;
+  background: #1c1c1c;
+  color: #fff;
+}
+
+.reauth-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.reauth-dialog h2 {
+  font-family: "Sen", sans-serif;
+  font-size: 20px;
+  margin-bottom: 6px;
+}
+
+.reauth-dialog .muted {
+  color: #a3a3a3;
+  font-size: 14px;
+  margin-bottom: 14px;
+}
+
+.reauth-dialog input {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  background: #121212;
+  color: #fff;
+}
+
+.reauth-dialog input:focus {
+  outline: none;
+  border-color: #4dbf00;
+}
+
+.reauth-dialog .form-error:not(:empty) {
+  display: block;
+}
+
+.reauth-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+body.light-mode .reauth-dialog {
+  background: #fff;
+  color: #111;
+  border-color: #ddd;
+}
+
+body.light-mode .reauth-dialog .muted {
+  color: #666;
+}
+
+body.light-mode .reauth-dialog input {
+  background: #f7f7f7;
+  color: #111;
+  border-color: #ccc;
+}
+
 .details-hero {
   min-height: 58vh;
   padding: 50px;

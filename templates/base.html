@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://images.unsplash.com" crossorigin>
     <link rel="preload" href="{% static 'fonts/sen-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
     <link rel="preload" href="{% static 'fonts/roboto-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
-    <link rel="stylesheet" href="{% static 'style.css' %}?v=55">
+    <link rel="stylesheet" href="{% static 'style.css' %}?v=56">
     <link rel="stylesheet" href="{% static 'vendor/fa/css/all.min.css' %}?v=1">
     <title>{% block title %}Fena Tulabe{% endblock %}</title>
 </head>
@@ -22,9 +22,21 @@
         </div>
         {% block chrome_footer %}<div id="chrome-footer"></div>{% endblock %}
     </div>
+    <dialog id="reauthDialog" class="reauth-dialog">
+        <form id="reauthForm" method="dialog" novalidate>
+            <h2>Confirm your password</h2>
+            <p class="muted">For your security, confirm your password to continue.</p>
+            <input id="reauthPassword" type="password" autocomplete="current-password" required>
+            <div id="reauthMsg" class="form-error" role="alert"></div>
+            <div class="reauth-actions">
+                <button type="button" class="btn dark" id="reauthCancel">Cancel</button>
+                <button type="submit" class="btn" id="reauthSubmit">Confirm</button>
+            </div>
+        </form>
+    </dialog>
     <script src="{% static 'data.js' %}?v=3" defer></script>
     <script src="{% static 'player.js' %}?v=6" defer></script>
-    <script src="{% static 'app.js' %}?v=50" defer></script>
+    <script src="{% static 'app.js' %}?v=51" defer></script>
     {% block scripts %}{% endblock %}
 </body>
 </html>

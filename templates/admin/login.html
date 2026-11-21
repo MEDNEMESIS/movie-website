@@ -1,0 +1,85 @@
+{% extends "registration/base.html" %}
+
+{% load i18n jazzmin %}
+{% get_jazzmin_settings request as jazzmin_settings %}
+{% get_jazzmin_ui_tweaks as jazzmin_ui %}
+
+{% block content %}
+    <p class="login-box-msg">{{ jazzmin_settings.welcome_sign }}</p>
+    <form action="{{ app_path }}" method="post">
+        {% csrf_token %}
+        <input type="hidden" name="next" value="{{ next }}">
+        {% if request.GET.reauth %}
+            <div class="callout callout-warning">
+                <p>For your security, enter your password again to manage the site.</p>
+            </div>
+        {% endif %}
+        {% if request.GET.reset %}
+            <div class="callout callout-success">
+                <p>Your password has been reset. Sign in with your new password.</p>
+            </div>
+        {% endif %}
+        {% if user.is_authenticated %}
+            <p class="errornote">
+                <div class="callout callout-danger">
+                    <p>
+                        {% blocktrans trimmed %}
+                            You are authenticated as {{ username }}, but are not authorized to
+                            access this page. Would you like to login to a different account?
+                        {% endblocktrans %}
+                    </p>
+                </div>
+            </p>
+        {% endif %}
+        {% if form.errors %}
+            {% if form.username.errors %}
+                <div class="callout callout-danger">
+                    <p>{{ form.username.label }}: {{ form.username.errors|join:', ' }}</p>
+                </div>
+            {% endif %}
+            {% if form.password.errors %}
+                <div class="callout callout-danger">
+                    <p>{{ form.password.label }}: {{ form.password.errors|join:', ' }}</p>
+                </div>
+            {% endif %}
+            {% if form.non_field_errors %}
+                <div class="callout callout-danger">
+                    {% for error in form.non_field_errors %}
+                        <p>{{ error }}</p>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endif %}
+        <div class="input-group mb-3">
+            <input type="text" name="username" class="form-control" placeholder="{{ form.username.label }}" required>
+            <span class="input-group-text">
+                <i class="fas fa-user"></i>
+            </span>
+        </div>
+        <div class="input-group mb-3">
+            <input type="password" name="password" class="form-control" placeholder="{{ form.password.label }}" required>
+            <span class="input-group-text">
+                <i class="fas fa-lock"></i>
+            </span>
+        </div>
+        <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" name="remember_me" id="id_remember_me" value="1">
+            <label class="form-check-label" for="id_remember_me">
+                Keep me signed in on this browser for 30 days
+            </label>
+        </div>
+        {% url 'admin_password_reset' as password_reset_url %}
+        {% if password_reset_url %}
+            <div class="mb-3 text-center">
+                <a href="{{ password_reset_url }}">
+                    {% trans 'Forgotten your password?' %}
+                </a>
+            </div>
+        {% endif %}
+        <div class="d-grid">
+            <button type="submit" class="btn {{ jazzmin_ui.button_classes.primary }}">
+                {% trans "Log in" %}
+            </button>
+        </div>
+    </form>
+{% endblock %}

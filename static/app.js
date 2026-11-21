@@ -203,19 +203,84 @@ function handleExpiredSession() {
   location.replace(`login.html?expired=1&next=${encodeURIComponent(next)}`);
 }
 
-async function apiFetch(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    credentials: "same-origin",
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      "X-CSRFToken": csrfToken(),
-      ...(options.headers || {}),
-    },
+function askForPassword() {
+  const dialog = document.getElementById("reauthDialog");
+  if (!dialog || typeof dialog.showModal !== "function") {
+    const value = window.prompt("Confirm your password to continue.");
+    return Promise.resolve(value || null);
+  }
+  const form = document.getElementById("reauthForm");
+  const input = document.getElementById("reauthPassword");
+  const msg = document.getElementById("reauthMsg");
+  const cancel = document.getElementById("reauthCancel");
+  input.value = "";
+  msg.textContent = "";
+  return new Promise((resolve) => {
+    const finish = (value) => {
+      form.removeEventListener("submit", onSubmit);
+      cancel.removeEventListener("click", onCancel);
+      dialog.removeEventListener("cancel", onCancel);
+      if (dialog.open) dialog.close();
+      resolve(value);
+    };
+    const onSubmit = (event) => {
+      event.preventDefault();
+      const value = input.value;
+      if (!value) {
+        msg.textContent = "Enter your password.";
+        return;
+      }
+      finish(value);
+    };
+    const onCancel = () => finish(null);
+    form.addEventListener("submit", onSubmit);
+    cancel.addEventListener("click", onCancel);
+    dialog.addEventListener("cancel", onCancel);
+    dialog.showModal();
+    input.focus();
   });
+}
+
+async function reauthenticate(password) {
+  try {
+    const res = await fetch(`${API_BASE}/auth/reauth/`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken() },
+      body: JSON.stringify({ password }),
+    });
+    return res.ok;
+  } catch (error) {
+    console.warn("Could not confirm the password.", error);
+    return false;
+  }
+}
+
+async function apiFetch(path, options = {}) {
+  const send = () =>
+    fetch(`${API_BASE}${path}`, {
+      credentials: "same-origin",
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrfToken(),
+        ...(options.headers || {}),
+      },
+    });
+  const res = await send();
   if (res.status === 401) {
     const data = await res.clone().json().catch(() => null);
     if (data && data.expired) handleExpiredSession();
+  }
+  if (res.status === 403 && !options._reauthRetried) {
+    const data = await res.clone().json().catch(() => null);
+    if (data && data.reauth) {
+      const password = await askForPassword();
+      if (password && (await reauthenticate(password))) {
+        const { _reauthRetried, ...rest } = options;
+        return apiFetch(path, { ...rest, _reauthRetried: true });
+      }
+    }
   }
   return res;
 }

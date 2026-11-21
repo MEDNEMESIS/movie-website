@@ -3,6 +3,11 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path, re_path
 
+from catalog.admin_auth import (
+    AdminPasswordResetConfirmView,
+    AdminPasswordResetDoneView,
+    AdminPasswordResetView,
+)
 from catalog.frontend import serve_frontend
 
 admin.site.site_header = "Fena Tulabe Admin"
@@ -10,6 +15,19 @@ admin.site.site_title = "Fena Tulabe"
 admin.site.index_title = "Add movies and manage the catalog"
 
 urlpatterns = [
+    # Must come before admin.site.urls: its catch-all would otherwise swallow
+    # these paths. The admin login template links to admin_password_reset.
+    path("admin/password_reset/", AdminPasswordResetView.as_view(), name="admin_password_reset"),
+    path(
+        "admin/password_reset/done/",
+        AdminPasswordResetDoneView.as_view(),
+        name="admin_password_reset_done",
+    ),
+    path(
+        "admin/reset/<uidb64>/<token>/",
+        AdminPasswordResetConfirmView.as_view(),
+        name="admin_password_reset_confirm",
+    ),
     path("admin/", admin.site.urls),
     path("api/", include("catalog.urls")),
 ]

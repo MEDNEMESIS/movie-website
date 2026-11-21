@@ -611,6 +611,40 @@ class UserDevice(models.Model):
         }
 
 
+class RememberToken(models.Model):
+    """Selector/validator credential behind the rotating "remember me" cookie.
+
+    Only a SHA-256 digest of the validator is stored, so a database leak cannot
+    be replayed. The selector stays stable while the validator rotates on every
+    session restore; a stale validator means the cookie was copied.
+    """
+
+    class Scope(models.TextChoices):
+        SITE = "site", "Website"
+        ADMIN = "admin", "Admin"
+
+    selector = models.CharField(max_length=32, unique=True)
+    validator_hash = models.CharField(max_length=64)
+    previous_hash = models.CharField(max_length=64, blank=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="remember_tokens"
+    )
+    scope = models.CharField(max_length=8, choices=Scope.choices, default=Scope.SITE)
+    session_key = models.CharField(max_length=64, blank=True, db_index=True)
+    user_agent = models.CharField(max_length=255, blank=True)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        ordering = ["-last_used_at"]
+        indexes = [models.Index(fields=["user", "scope"])]
+
+    def __str__(self):
+        return f"{self.user} ({self.scope}) since {self.created_at:%Y-%m-%d}"
+
+
 class Payment(models.Model):
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"

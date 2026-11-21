@@ -22,6 +22,7 @@ urlpatterns = [
     path("auth/verify-email/", views.verify_email, name="auth-verify-email"),
     path("auth/verify-email/resend/", views.verify_email_resend, name="auth-verify-email-resend"),
     path("auth/logout/", views.logout_view, name="auth-logout"),
+    path("auth/reauth/", views.reauth, name="auth-reauth"),
     path("auth/session/touch/", views.session_touch, name="auth-session-touch"),
     path("auth/google/", views.google_login, name="google-login"),
     path("auth/google/callback/", views.google_callback, name="google-callback"),
