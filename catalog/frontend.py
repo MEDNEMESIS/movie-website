@@ -51,10 +51,11 @@ def serve_frontend(request, page="index.html"):
     if name not in PAGES:
         raise Http404()
     authed = request.user.is_authenticated
+    context = {"google_enabled": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)}
     if name == "index" and not authed:
-        return render(request, "landing.html")
+        return render(request, "landing.html", context)
     if name == "landing" and authed:
         return redirect("/index.html")
     if name not in PUBLIC_PAGES and not authed:
         return redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
-    return render(request, f"{name}.html")
+    return render(request, f"{name}.html", context)

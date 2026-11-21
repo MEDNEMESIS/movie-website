@@ -610,3 +610,15 @@ class Payment(models.Model):
         self.save(update_fields=["subscription", "updated_at"])
         Referral.credit_subscriber(self.user)
         return self.subscription
+
+
+class ReleaseNotificationState(models.Model):
+    """When this account last opened the New Releases inbox."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="release_notifications"
+    )
+    seen_at = models.DateTimeField(default=timezone.now)
+
+    def __str__(self):
+        return f"{self.user} since {self.seen_at:%Y-%m-%d %H:%M}"

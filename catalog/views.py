@@ -1,7 +1,10 @@
 import json
 import logging
+import secrets
 import uuid
+from urllib.parse import urlencode
 
+import requests
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
@@ -13,9 +16,11 @@ from django.core.mail import send_mail
 from django.core.validators import URLValidator
 from django.db.models import Count, Q
 from django.http import JsonResponse
+from django.shortcuts import redirect
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
-from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
+from django.utils.http import url_has_allowed_host_and_scheme, urlsafe_base64_decode, urlsafe_base64_encode
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
@@ -29,6 +34,7 @@ from .models import (
     Plan,
     Referral,
     ReferralProfile,
+    ReleaseNotificationState,
     UserDevice,
     VJ,
     WatchlistItem,
@@ -324,6 +330,165 @@ def logout_view(request):
     if session_key:
         UserDevice.objects.filter(session_key=session_key).delete()
     logout(request)
+    return JsonResponse({"ok": True})
+
+
+GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+
+
+def _google_redirect_uri(request):
+    return settings.GOOGLE_REDIRECT_URI or request.build_absolute_uri(reverse("google-callback"))
+
+
+def _google_error(reason):
+    logger.warning("Google sign-in failed: %s", reason)
+    return redirect("/login.html?error=google")
+
+
+def _google_enabled():
+    return bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)
+
+
+@require_GET
+def google_login(request):
+    """Send the browser to Google's consent screen (server-side OAuth flow)."""
+    if not _google_enabled():
+        return _google_error("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are not set")
+    next_url = request.GET.get("next", "")
+    if not url_has_allowed_host_and_scheme(
+        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+    ):
+        next_url = ""
+    state = secrets.token_urlsafe(32)
+    request.session["google_oauth"] = {
+        "state": state,
+        "next": next_url,
+        "ref": (request.GET.get("ref") or "").strip().upper(),
+    }
+    params = {
+        "client_id": settings.GOOGLE_CLIENT_ID,
+        "redirect_uri": _google_redirect_uri(request),
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": state,
+        "prompt": "select_account",
+    }
+    return redirect(f"{GOOGLE_AUTHORIZE_URL}?{urlencode(params)}")
+
+
+@require_GET
+def google_callback(request):
+    """Verify Google's code, then log in or create the matching site account."""
+    saved = request.session.pop("google_oauth", None) or {}
+    if request.GET.get("error"):
+        return _google_error(f"Google returned {request.GET.get('error')}")
+    state = request.GET.get("state", "")
+    code = request.GET.get("code", "")
+    if not saved or not state or not secrets.compare_digest(saved.get("state", ""), state):
+        return _google_error("OAuth state mismatch")
+    if not code:
+        return _google_error("Missing authorization code")
+    try:
+        token_response = requests.post(
+            GOOGLE_TOKEN_URL,
+            data={
+                "code": code,
+                "client_id": settings.GOOGLE_CLIENT_ID,
+                "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                "redirect_uri": _google_redirect_uri(request),
+                "grant_type": "authorization_code",
+            },
+            timeout=15,
+        )
+        token_response.raise_for_status()
+        access_token = token_response.json().get("access_token")
+        if not access_token:
+            raise ValueError("no access token in response")
+        profile_response = requests.get(
+            GOOGLE_USERINFO_URL,
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=15,
+        )
+        profile_response.raise_for_status()
+        profile = profile_response.json()
+    except (requests.RequestException, ValueError) as exc:
+        return _google_error(f"token exchange failed: {exc}")
+
+    email = (profile.get("email") or "").strip().lower()
+    verified = profile.get("email_verified")
+    if not email or not (verified is True or str(verified).lower() == "true"):
+        return _google_error("Google account has no verified email")
+    name = (profile.get("name") or profile.get("given_name") or email.split("@")[0]).strip()[:150]
+
+    user = User.objects.filter(email__iexact=email).order_by("id").first()
+    if user is None:
+        username = email
+        if User.objects.filter(username__iexact=username).exists():
+            username = f"{email.split('@')[0]}-{secrets.token_hex(2)}"
+        user = User.objects.create_user(username=username, email=email, password=None, first_name=name)
+        _apply_google_referral(user, saved.get("ref"))
+        billing.start_trial(user)
+    elif not user.first_name:
+        user.first_name = name
+        user.save(update_fields=["first_name"])
+
+    login(request, user)
+    request.session.set_expiry(settings.SESSION_LIFETIME_DAYS * 24 * 60 * 60)
+    return redirect(saved.get("next") or "/index.html")
+
+
+def _apply_google_referral(user, code):
+    if not code:
+        return
+    profile = ReferralProfile.objects.filter(code=code).first()
+    if profile and ReferralProfile.invites_remaining(profile.user) > 0:
+        Referral.objects.create(inviter=profile.user, invitee=user)
+
+
+NEW_RELEASE_LIMIT = 12
+
+
+def _new_releases():
+    return Movie.objects.filter(is_published=True, tag_new=True)
+
+
+@login_required
+@require_GET
+def notifications_list(request):
+    """Latest new titles plus how many landed since this account last looked."""
+    items = list(_new_releases().select_related("vj").order_by("-created_at")[:NEW_RELEASE_LIMIT])
+    state = ReleaseNotificationState.objects.filter(user=request.user).first()
+    unseen = _new_releases()
+    if state is not None:
+        unseen = unseen.filter(created_at__gt=state.seen_at)
+    return JsonResponse(
+        {
+            "unread": unseen.count(),
+            "items": [
+                {
+                    "id": movie.slug,
+                    "title": movie.title,
+                    "desc": movie.description,
+                    "vj": movie.vj.name if movie.vj and movie.vj.is_public else "",
+                    "poster": movie.poster_url,
+                    "year": movie.year,
+                    "type": movie.kind,
+                    "added_at": movie.created_at.isoformat(),
+                }
+                for movie in items
+            ],
+        }
+    )
+
+
+@login_required
+@require_http_methods(["POST"])
+def notifications_seen(request):
+    ReleaseNotificationState.objects.update_or_create(
+        user=request.user, defaults={"seen_at": timezone.now()}
+    )
     return JsonResponse({"ok": True})
 
 

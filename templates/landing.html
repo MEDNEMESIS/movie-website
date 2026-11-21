@@ -19,6 +19,7 @@
             </p>
             <div class="landing-cta">
                 <a class="btn landing-btn-lg" href="signup.html">Create your account</a>
+                {% if google_enabled %}{% include "partials/google-button.html" with next="index.html" extra_class="landing-btn-lg" %}{% endif %}
                 <a class="btn ghost landing-btn-lg" href="#plans">See plans</a>
             </div>
             <ul class="landing-trust">
@@ -151,6 +152,7 @@
     </div>
     <div class="landing-cta">
         <a class="btn landing-btn-lg" href="signup.html">Create your account</a>
+        {% if google_enabled %}{% include "partials/google-button.html" with next="index.html" extra_class="landing-btn-lg" %}{% endif %}
         <a class="btn ghost landing-btn-lg" href="login.html">Log in</a>
     </div>
 </section>

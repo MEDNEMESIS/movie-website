@@ -12,6 +12,10 @@
         <h1>Log in</h1>
         <p class="page-sub">Welcome back to Fena Tulabe where entertainment starts From.</p>
         <div id="authMsg" class="form-error"></div>
+        {% if google_enabled %}
+        {% include "partials/google-button.html" with next=request.GET.next %}
+        <div class="oauth-divider"><span>or</span></div>
+        {% endif %}
         <form id="loginForm">
             <div class="form-row">
                 <label for="email">Email</label>

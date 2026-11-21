@@ -209,6 +209,71 @@ function getSession() {
   return SESSION;
 }
 
+function timeAgo(iso) {
+  const then = new Date(iso).getTime();
+  if (!Number.isFinite(then)) return "";
+  const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
+  const units = [
+    ["year", 31536000],
+    ["month", 2592000],
+    ["week", 604800],
+    ["day", 86400],
+    ["hour", 3600],
+    ["minute", 60],
+  ];
+  for (const [unit, size] of units) {
+    if (seconds >= size) {
+      const value = Math.floor(seconds / size);
+      return `${value} ${unit}${value === 1 ? "" : "s"} ago`;
+    }
+  }
+  return "just now";
+}
+
+function renderNotificationBadge(count) {
+  const badge = document.getElementById("notifBadge");
+  if (!badge) return;
+  badge.textContent = count > 9 ? "9+" : String(count);
+  badge.hidden = !count;
+}
+
+function notificationItem(item) {
+  const poster = safeUrl(item.poster);
+  const kind = item.type === "series" ? "Series" : "Movie";
+  return `
+    <a class="notif-item" href="details.html?id=${encodeURIComponent(item.id)}">
+      ${poster ? `<img src="${poster}" alt="">` : `<span class="notif-thumb"><i class="fas fa-film"></i></span>`}
+      <span class="notif-copy">
+        <strong>${escapeHtml(item.title)}</strong>
+        ${item.desc ? `<span class="notif-desc">${escapeHtml(item.desc)}</span>` : ""}
+        ${item.vj ? `<span class="notif-vj"><i class="fas fa-microphone-alt"></i>${escapeHtml(item.vj)}</span>` : ""}
+        <span class="notif-meta">${item.year} · ${kind} · ${escapeHtml(timeAgo(item.added_at))}</span>
+      </span>
+      <span class="notif-tag">New</span>
+    </a>`;
+}
+
+function renderNotificationList(items) {
+  const list = document.getElementById("notifList");
+  if (!list) return;
+  list.innerHTML = items.length
+    ? items.map(notificationItem).join("")
+    : `<p class="notif-empty">No new releases yet. Check back soon.</p>`;
+}
+
+async function loadNotifications() {
+  if (!getSession()) return;
+  try {
+    const res = await apiFetch("/notifications/");
+    if (!res.ok) return;
+    const data = await res.json();
+    renderNotificationBadge(data.unread || 0);
+    renderNotificationList(data.items || []);
+  } catch (error) {
+    console.warn("Could not load new releases.", error);
+  }
+}
+
 function watchlistIds() {
   return WATCHLIST.map((m) => m.id);
 }
@@ -385,6 +450,22 @@ function renderNavbar(page) {
   // The auth screens already are the log-in/sign-up destination, so the bar
   // offers the way back to the marketing page instead of duplicating them.
   const isAuthPage = page === "login" || page === "signup";
+  const notifications = user
+    ? `<div class="notif" id="notifWrap">
+        <button type="button" class="notif-btn" id="notifToggle" aria-label="New releases" aria-expanded="false" aria-controls="notifPanel">
+          <i class="fas fa-bell"></i>
+          <span class="notif-badge" id="notifBadge" hidden></span>
+        </button>
+        <div class="notif-panel" id="notifPanel" hidden>
+          <div class="notif-head">
+            <strong>New releases</strong>
+            <span>Latest on Fena Tulabe</span>
+          </div>
+          <div class="notif-list" id="notifList"><p class="notif-empty">Loading…</p></div>
+          <a class="notif-all" href="movies.html?tag=new">Browse all new releases <i class="fas fa-arrow-right"></i></a>
+        </div>
+      </div>`
+    : "";
   const auth = user
     ? `
       <span class="days-pill ${access.active ? "" : "expired"}" title="${access.plan} — ${access.label}">
@@ -460,6 +541,7 @@ function renderNavbar(page) {
           ${user ? searchForm : ""}
         </div>
         <div class="profile-container">
+          ${notifications}
           ${auth}
           <div class="toggle">
             <i class="fas fa-moon toggle-icon"></i>
@@ -628,6 +710,35 @@ function bindChrome() {
       profileMenu.classList.toggle("open");
     });
     document.addEventListener("click", () => profileMenu.classList.remove("open"));
+  }
+
+  const notifToggle = document.getElementById("notifToggle");
+  const notifPanel = document.getElementById("notifPanel");
+  const notifBadge = document.getElementById("notifBadge");
+  if (notifToggle && notifPanel) {
+    const closeNotifs = () => {
+      notifPanel.hidden = true;
+      notifToggle.setAttribute("aria-expanded", "false");
+    };
+    notifToggle.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const opening = notifPanel.hidden;
+      notifPanel.hidden = !opening;
+      notifToggle.setAttribute("aria-expanded", String(opening));
+      if (!opening) return;
+      if (notifBadge) notifBadge.hidden = true;
+      try {
+        await apiFetch("/notifications/seen/", { method: "POST" });
+      } catch (error) {
+        console.warn("Could not mark new releases as seen.", error);
+      }
+    });
+    notifPanel.addEventListener("click", (e) => e.stopPropagation());
+    document.addEventListener("click", closeNotifs);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeNotifs();
+    });
+    loadNotifications();
   }
 
   const logoutBtn = document.getElementById("logoutBtn");
@@ -1752,6 +1863,12 @@ async function renderPaymentReturn() {
 }
 
 function bindAuthForms() {
+  if (qs("error") === "google") {
+    showMessage(
+      "authMsg",
+      "Google sign-in could not be completed. Please try again or use your email and password.",
+    );
+  }
   const login = document.getElementById("loginForm");
   if (login) {
     login.addEventListener("submit", async (e) => {

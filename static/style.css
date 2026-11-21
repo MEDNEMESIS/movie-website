@@ -238,6 +238,183 @@ img {
   background: #222;
 }
 
+.notif {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.notif-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 16px;
+}
+
+.notif-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.navbar-container.light .notif-btn:hover {
+  background: rgba(0, 0, 0, 0.07);
+}
+
+.notif-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #e5484d;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.notif-panel {
+  position: fixed;
+  top: 66px;
+  right: 12px;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  background: #111;
+  border: 1px solid #333;
+  border-radius: 14px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  color: #fff;
+  overflow: hidden;
+  z-index: 40;
+}
+
+.notif-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid #262626;
+}
+
+.notif-head span {
+  color: #9a9a9a;
+  font-size: 12px;
+}
+
+.notif-list {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.notif-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  color: #fff;
+}
+
+.notif-item:hover {
+  background: #1c1c1c;
+}
+
+.notif-item img,
+.notif-thumb {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 56px;
+  flex: none;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #222;
+  color: #4dbf00;
+}
+
+.notif-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.notif-copy strong {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notif-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: #b5b5b5;
+  font-size: 12.5px;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.notif-vj {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #4dbf00;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.notif-vj i {
+  font-size: 11px;
+}
+
+.notif-meta {
+  color: #9a9a9a;
+  font-size: 12px;
+}
+
+.notif-tag {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid rgba(77, 191, 0, 0.5);
+  border-radius: 999px;
+  color: #4dbf00;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.notif-empty {
+  margin: 0;
+  padding: 18px 16px;
+  color: #9a9a9a;
+  font-size: 13px;
+}
+
+.notif-all {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-top: 1px solid #262626;
+  color: #4dbf00;
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .toggle {
   width: 40px;
   height: 20px;
@@ -1222,6 +1399,44 @@ body.light-mode .footer-top-btn {
   justify-content: space-between;
   font-size: 13px;
   margin-top: 8px;
+}
+
+.oauth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0 18px;
+  color: #8a8a8a;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.oauth-divider::before,
+.oauth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(128, 128, 128, 0.35);
+}
+
+.btn-google {
+  background: #fff;
+  color: #1f1f1f;
+  border: 1px solid #dadce0;
+  font-weight: 600;
+}
+
+.auth-card .btn-google {
+  width: 100%;
+}
+
+.btn-google:hover {
+  background: #f1f3f4;
+}
+
+.btn-google svg {
+  flex: none;
 }
 
 .form-hint {
