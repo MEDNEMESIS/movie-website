@@ -2062,55 +2062,367 @@ function bindAuthForms() {
 
   const signup = document.getElementById("signupForm");
   if (signup) {
+    const nameInput = document.getElementById("name");
     const refInput = document.getElementById("ref");
-    if (refInput) refInput.value = qs("ref") || "";
-    signup.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const nameInput = document.getElementById("name");
-      const emailInput = document.getElementById("email");
-      const name = nameInput.value.trim();
+    const emailInput = document.getElementById("email");
+    const passwordInput = document.getElementById("password");
+    const confirmInput = document.getElementById("confirm");
+    const emailHint = document.getElementById("emailHint");
+    const sendButton = document.getElementById("signupSendCode");
+    const codeInput = document.getElementById("signupVerifyCode");
+    const codeStatus = document.getElementById("signupCodeStatus");
+    const signupButton = document.getElementById("signupCreate");
+    const baseHint = emailHint.textContent;
+    const cooldownValue = Number(sendButton.dataset.cooldown);
+    const cooldownSeconds = Number.isFinite(cooldownValue) && cooldownValue >= 0 ? cooldownValue : 60;
+
+    let codeSent = false;
+    let codeVerified = false;
+    let codeLocked = false;
+    let completed = false;
+    let sending = false;
+    let checkingCode = false;
+    let submitting = false;
+    let pendingEmail = "";
+    let generation = 0;
+    let cooldownUntil = 0;
+    let cooldownTimer = null;
+    let emailState = "idle";
+    let emailTimer = null;
+    let emailCheckSeq = 0;
+    let lastCheckedEmail = "";
+    let codeCheckTimer = null;
+    let codeCheckSeq = 0;
+
+    refInput.value = qs("ref") || "";
+
+    const clearMessage = (id) => {
+      const message = document.getElementById(id);
+      message.textContent = "";
+      message.style.display = "none";
+    };
+    const setCodeStatus = (state, text) => {
+      codeStatus.hidden = !state;
+      codeStatus.textContent = text;
+      codeStatus.className = "code-status" + (state ? ` is-${state}` : "");
+    };
+    const syncSubmit = () => {
+      signupButton.disabled = completed || submitting || checkingCode || !codeVerified;
+      signupButton.textContent = submitting ? "Signing up…" : "Sign up";
+    };
+    const syncSend = () => {
+      clearTimeout(cooldownTimer);
+      cooldownTimer = null;
+      const remaining = Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
+      sendButton.disabled = sending || codeLocked || !validEmail(emailInput.value.trim()) ||
+        emailState === "checking" || emailState === "bad" || remaining > 0;
+      sendButton.textContent = sending ? "Sending…" : remaining > 0
+        ? `Resend in ${remaining}s`
+        : codeSent ? "Resend code" : "Send verification code";
+      if (remaining > 0) cooldownTimer = setTimeout(syncSend, 1000);
+    };
+    const syncButtons = () => {
+      syncSend();
+      syncSubmit();
+    };
+    const setEmailHint = (state, message) => {
+      emailState = state;
+      emailHint.textContent = message;
+      emailHint.className = "form-hint" +
+        (state === "bad" ? " is-error" : state === "ok" ? " is-ok" : "");
+      syncSend();
+    };
+    const startCooldown = () => {
+      cooldownUntil = Date.now() + cooldownSeconds * 1000;
+      syncSend();
+    };
+    const resetCodeState = () => {
+      generation += 1;
+      codeCheckSeq += 1;
+      clearTimeout(codeCheckTimer);
+      codeCheckTimer = null;
+      pendingEmail = "";
+      codeSent = false;
+      codeVerified = false;
+      codeLocked = false;
+      checkingCode = false;
+      sending = false;
+      submitting = false;
+      emailInput.readOnly = false;
+      codeInput.readOnly = false;
+      codeInput.value = "";
+      setCodeStatus("", "");
+      clearMessage("signupCodeMsg");
+      cooldownUntil = 0;
+      clearTimeout(cooldownTimer);
+      cooldownTimer = null;
+      syncButtons();
+    };
+    const checkEmail = async (email) => {
+      const seq = ++emailCheckSeq;
+      try {
+        const res = await apiFetch("/auth/email-check/", {
+          method: "POST",
+          body: JSON.stringify({ email }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (seq !== emailCheckSeq || emailInput.value.trim() !== email) return;
+        if (res.ok && data.ok) {
+          lastCheckedEmail = email;
+          setEmailHint("ok", "Address looks good.");
+        } else if (res.status === 429) {
+          setEmailHint("unknown", data.error || "Too many checks right now — try again in a moment.");
+        } else {
+          setEmailHint("bad", data.error || "That address can't receive email.");
+        }
+      } catch (error) {
+        if (seq === emailCheckSeq && emailInput.value.trim() === email) {
+          setEmailHint("unknown", "We couldn't check that address right now — you can still continue.");
+        }
+      }
+    };
+    const checkCode = async (code) => {
+      const email = pendingEmail;
+      if (!email) return;
+      const seq = ++codeCheckSeq;
+      checkingCode = true;
+      setCodeStatus("checking", "Checking…");
+      syncSubmit();
+      try {
+        const res = await apiFetch("/auth/verify-code/", {
+          method: "POST",
+          body: JSON.stringify({ email, code }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (seq !== codeCheckSeq || email !== pendingEmail || codeInput.value.trim() !== code) return;
+        if (!res.ok) {
+          codeVerified = false;
+          setCodeStatus("failed", "Failed");
+          showMessage("signupCodeMsg", data.error || "Could not check that code. Try again.");
+          return;
+        }
+        if (data.verified) {
+          codeVerified = true;
+          codeLocked = false;
+          setCodeStatus("verified", "Verified");
+          clearMessage("signupCodeMsg");
+        } else {
+          codeVerified = false;
+          codeLocked = Boolean(data.locked);
+          setCodeStatus("failed", "Failed");
+          showMessage("signupCodeMsg", data.error || "That code is invalid or expired.");
+        }
+      } catch (error) {
+        if (seq === codeCheckSeq) {
+          codeVerified = false;
+          setCodeStatus("failed", "Failed");
+          showMessage("signupCodeMsg", "Could not reach the server. Please try again.");
+        }
+      } finally {
+        if (seq === codeCheckSeq) {
+          checkingCode = false;
+          syncButtons();
+        }
+      }
+    };
+
+    emailInput.addEventListener("input", () => {
+      clearMessage("authMsg");
+      lastCheckedEmail = "";
+      emailCheckSeq += 1;
+      clearTimeout(emailTimer);
       const email = emailInput.value.trim();
-      const password = document.getElementById("password").value;
-      const confirm = document.getElementById("confirm").value;
-      if (!name) {
-        showMessage("authMsg", "Enter your full name.");
-        nameInput.focus();
+      if (codeSent && email !== pendingEmail) resetCodeState();
+      if (!email) {
+        setEmailHint("idle", baseHint);
         return;
       }
+      if (!validEmail(email)) {
+        setEmailHint("bad", "Enter a valid email address, like you@example.com.");
+        return;
+      }
+      setEmailHint("checking", "Checking that address…");
+      emailTimer = setTimeout(() => checkEmail(email), 500);
+    });
+    emailInput.addEventListener("blur", () => {
+      clearTimeout(emailTimer);
+      const email = emailInput.value.trim();
+      if (validEmail(email) && lastCheckedEmail !== email && emailState === "checking") {
+        checkEmail(email);
+      }
+    });
+    codeInput.addEventListener("input", () => {
+      const code = codeInput.value.trim();
+      codeCheckSeq += 1;
+      clearTimeout(codeCheckTimer);
+      codeCheckTimer = null;
+      codeVerified = false;
+      setCodeStatus("", "");
+      clearMessage("signupCodeMsg");
+      syncSubmit();
+      if (codeSent && pendingEmail && emailInput.value.trim() === pendingEmail && /^\d{6}$/.test(code)) {
+        codeCheckTimer = setTimeout(() => checkCode(code), 350);
+      }
+    });
+
+    sendButton.addEventListener("click", async () => {
+      const email = emailInput.value.trim();
+      if (sending || codeLocked) return;
+      if (codeSent && Date.now() < cooldownUntil) return;
       if (!validEmail(email)) {
         showMessage("authMsg", "Enter a valid email address, like you@example.com.");
         emailInput.focus();
         return;
       }
-      if (password.length < 6) {
-        showMessage("authMsg", "Password must be at least 6 characters.");
+      if (emailState === "bad") {
+        showMessage("authMsg", emailHint.textContent || "Fix the email address first.");
+        emailInput.focus();
         return;
       }
-      if (password !== confirm) {
-        showMessage("authMsg", "Passwords do not match.");
+      if (emailState === "checking") {
+        showMessage("authMsg", "Still checking that address — give it a moment.", "notice");
         return;
       }
-      const res = await apiFetch("/auth/signup/", {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          email,
-          ref: refInput ? refInput.value.trim() : "",
-          password,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.status === 202) {
-        location.href = `verify-email.html?email=${encodeURIComponent(email)}`;
-        return;
+      const current = generation;
+      const resending = codeSent && pendingEmail === email;
+      sending = true;
+      clearMessage("authMsg");
+      clearMessage("signupCodeMsg");
+      syncSend();
+      try {
+        const res = await apiFetch("/auth/signup/", {
+          method: "POST",
+          body: JSON.stringify({ email }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (current !== generation) return;
+        if (res.status !== 202) {
+          if (res.status === 400 && data.error) setEmailHint("bad", data.error);
+          showMessage("authMsg", data.error || "Could not send a verification code. Please try again.");
+          return;
+        }
+        pendingEmail = email;
+        codeSent = true;
+        codeVerified = false;
+        codeLocked = false;
+        codeInput.value = "";
+        setCodeStatus("", "");
+        clearMessage("signupCodeMsg");
+        startCooldown();
+        syncButtons();
+        showMessage(
+          "authMsg",
+          resending ? "A new code is on its way. Enter it above." : "Code sent. Check your inbox and spam folder.",
+          "notice",
+        );
+        codeInput.focus();
+      } catch (error) {
+        if (current === generation) {
+          showMessage("authMsg", "Could not reach the server. Please try again.");
+        }
+      } finally {
+        if (current === generation) {
+          sending = false;
+          syncButtons();
+        }
       }
-      if (!res.ok) {
-        showMessage("authMsg", data.error || "Could not create your account.");
-        return;
-      }
-      SESSION = data;
-      location.replace("index.html");
     });
+
+    signup.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (completed || submitting) return;
+      const email = emailInput.value.trim();
+      const code = codeInput.value.trim();
+      if (!codeSent || pendingEmail !== email) {
+        showMessage("authMsg", "Send the verification code first.");
+        sendButton.focus();
+        return;
+      }
+      if (!/^\d{6}$/.test(code)) {
+        showMessage("signupCodeMsg", "Enter the 6-digit code from the email.");
+        codeInput.focus();
+        return;
+      }
+      if (checkingCode) {
+        showMessage("signupCodeMsg", "Still checking that code — give it a moment.", "notice");
+        return;
+      }
+      if (!codeVerified) {
+        showMessage("signupCodeMsg", "Verify the code before signing up.");
+        checkCode(code);
+        return;
+      }
+      const name = nameInput.value.trim();
+      const password = passwordInput.value;
+      if (!name) {
+        showMessage("signupDetailsMsg", "Enter your full name.");
+        nameInput.focus();
+        return;
+      }
+      if (password.length < 6) {
+        showMessage("signupDetailsMsg", "Password must be at least 6 characters.");
+        passwordInput.focus();
+        return;
+      }
+      if (password !== confirmInput.value) {
+        showMessage("signupDetailsMsg", "Passwords do not match.");
+        confirmInput.focus();
+        return;
+      }
+      const current = generation;
+      submitting = true;
+      emailInput.readOnly = true;
+      codeInput.readOnly = true;
+      clearMessage("signupDetailsMsg");
+      clearMessage("authMsg");
+      syncSubmit();
+      try {
+        const res = await apiFetch("/auth/verify-email/", {
+          method: "POST",
+          body: JSON.stringify({
+            email: pendingEmail,
+            code,
+            name,
+            password,
+            ref: refInput.value.trim(),
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (current !== generation) return;
+        if (!res.ok) {
+          const message = data.error || "Could not verify that code. Try again.";
+          if (/code/i.test(message)) {
+            codeVerified = false;
+            setCodeStatus("failed", "Failed");
+            showMessage("signupCodeMsg", message);
+          } else {
+            showMessage("signupDetailsMsg", message);
+          }
+          return;
+        }
+        completed = true;
+        passwordInput.value = "";
+        confirmInput.value = "";
+        showMessage("signupCodeMsg", "Email verified. Taking you to log in…", "success");
+        syncSubmit();
+        setTimeout(() => location.replace("login.html?verified=1"), 900);
+      } catch (error) {
+        if (current === generation) {
+          showMessage("signupCodeMsg", "Could not reach the server. Please try again.");
+        }
+      } finally {
+        if (current === generation) {
+          submitting = false;
+          if (!completed) {
+            emailInput.readOnly = false;
+            codeInput.readOnly = false;
+          }
+          syncSubmit();
+        }
+      }
+    });
+
+    syncButtons();
   }
 
   const verifyForm = document.getElementById("verifyForm");

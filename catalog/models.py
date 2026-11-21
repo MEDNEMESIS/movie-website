@@ -666,8 +666,6 @@ class ReleaseNotificationState(models.Model):
 
 
 class EmailVerification(models.Model):
-    """A new signup stays inactive until the 6-digit code mailed to it is entered."""
-
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="email_verification"
     )
@@ -688,3 +686,12 @@ class EmailVerification(models.Model):
     def __str__(self):
         state = "verified" if self.verified_at else "pending"
         return f"{self.user.email} ({state})"
+
+
+class SignupChallenge(models.Model):
+    email_key = models.CharField(max_length=64, unique=True)
+    code_hash = models.CharField(max_length=128)
+    sent_at = models.DateTimeField()
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    resend_count = models.PositiveSmallIntegerField(default=0)

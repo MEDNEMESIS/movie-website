@@ -1475,6 +1475,64 @@ body.light-mode .footer-top-btn {
   color: #9a9a9a;
 }
 
+.form-hint.is-ok {
+  color: #8fd18f;
+}
+
+.form-hint.is-error {
+  color: #ffb4b4;
+}
+
+body.light-mode .form-hint.is-ok {
+  color: #217a21;
+}
+
+body.light-mode .form-hint.is-error {
+  color: #a12b2b;
+}
+
+.signup-code-row {
+  margin-top: 14px;
+}
+
+.code-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.code-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.code-status {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.code-status.is-checking {
+  color: #9a9a9a;
+}
+
+.code-status.is-verified {
+  color: #4dbf00;
+}
+
+.code-status.is-failed {
+  color: #ff6b6b;
+}
+
+body.light-mode .code-status.is-verified {
+  color: #217a21;
+}
+
+body.light-mode .code-status.is-failed {
+  color: #a12b2b;
+}
+
 .form-error,
 .form-success,
 .form-notice {

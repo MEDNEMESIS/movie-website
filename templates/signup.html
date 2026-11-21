@@ -10,8 +10,8 @@
 <div class="auth-wrap">
     <div class="auth-card">
         <h1>Create your account</h1>
-        <p class="page-sub">Join Fena Tulabe to save titles and keep watching. We'll email a 6-digit code to verify your address.</p>
-        <div id="authMsg" class="form-error"></div>
+        <p class="page-sub">Enter your details, verify your email, then finish signing up. No account is created until the code is correct.</p>
+        <div id="authMsg" class="form-error" aria-live="polite"></div>
         {% if google_enabled %}
         {% include "partials/google-button.html" with next="index.html" ref=request.GET.ref %}
         <div class="oauth-divider"><span>or</span></div>
@@ -19,26 +19,40 @@
         <form id="signupForm" novalidate>
             <div class="form-row">
                 <label for="name">Full name</label>
-                <input id="name" required placeholder="Your name">
+                <input id="name" required autocomplete="name" placeholder="Your name">
             </div>
+            <div class="form-row">
+                <label for="email">Email</label>
+                <input id="email" type="email" required autocomplete="email" placeholder="you@email.com">
+                <p id="emailHint" class="form-hint" aria-live="polite">A valid-looking address does not prove the mailbox exists. Entering the code proves you can access it.</p>
+            </div>
+            <button id="signupSendCode" class="btn ghost" type="button" style="width:100%" data-cooldown="{{ otp_resend_seconds }}">Send verification code</button>
+
+            <div class="form-row signup-code-row">
+                <label for="signupVerifyCode">6-digit code</label>
+                <div class="code-input-row">
+                    <input id="signupVerifyCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="123456" required>
+                    <span id="signupCodeStatus" class="code-status" aria-live="polite" hidden></span>
+                </div>
+                <p class="form-hint">Enter the code from your inbox. It expires after {{ otp_minutes }} minutes.</p>
+                <div id="signupCodeMsg" class="form-error" aria-live="polite"></div>
+            </div>
+
             <div class="form-row">
                 <label for="ref">Invite code <span class="muted">(optional)</span></label>
                 <input id="ref" autocomplete="off" placeholder="8-character code">
                 <p class="form-hint">Have a friend's code? You'll get 20% off your first month on the monthly plan.</p>
             </div>
             <div class="form-row">
-                <label for="email">Email</label>
-                <input id="email" type="email" required placeholder="you@email.com">
-            </div>
-            <div class="form-row">
                 <label for="password">Password</label>
-                <input id="password" type="password" required>
+                <input id="password" type="password" required autocomplete="new-password">
             </div>
             <div class="form-row">
                 <label for="confirm">Confirm password</label>
-                <input id="confirm" type="password" required>
+                <input id="confirm" type="password" required autocomplete="new-password">
             </div>
-            <button class="btn" type="submit" style="width:100%">Sign up</button>
+            <div id="signupDetailsMsg" class="form-error" aria-live="polite"></div>
+            <button id="signupCreate" class="btn" type="submit" style="width:100%" disabled>Sign up</button>
             <div class="form-help">
                 <span></span>
                 <a href="login.html">Already have an account?</a>

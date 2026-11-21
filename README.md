@@ -395,7 +395,7 @@ https://fenatulabe.com/api/bunny/webhook/?secret=<BUNNY_WEBHOOK_SECRET>
 - [ ] TLS active (certbot); HTTP redirects to HTTPS.
 - [ ] Bunny webhook URL updated to `https://<your-domain>/api/bunny/webhook/?secret=…` and tested.
 - [ ] Admin → upload a short video → status climbs to **Ready** → watch page plays it.
-- [ ] SMTP configured (`EMAIL_*`) → a new signup receives the 6-digit verification code and can activate (§15).
+- [ ] SMTP configured (`EMAIL_*`) → a new signup receives the 6-digit code and the account is created only after it is entered (§15).
 - [ ] If any plan allows downloads: Bunny Stream → Encoding → **MP4 Fallback** on, and plans set under Billing → Plans (§16.8).
 
 ---
@@ -404,8 +404,11 @@ https://fenatulabe.com/api/bunny/webhook/?secret=<BUNNY_WEBHOOK_SECRET>
 
 ### Email verification on signup
 
-New accounts are created **inactive** (`is_active=False`) and cannot log in until the address is
-proven with a 6-digit code. Four layers run at signup (`catalog/views.py`, `catalog/email_validation.py`):
+**No account details are stored until the address is proven.** Signup checks the address first,
+emails a 6-digit code, and creates the `User` only when that code is entered correctly. Until then
+the database holds a `SignupChallenge`: a keyed HMAC digest of the address, a hashed code
+(`make_password`), timestamps, an attempt counter and a resend counter — no name, email, password
+or invite code. Four layers run at signup (`catalog/views.py`, `catalog/email_validation.py`):
 
 1. **Syntax** — `email_validator` normalises the address and rejects malformed input.
 2. **Domain can receive mail** — a DNS **MX** lookup (`dnspython`). NXDOMAIN, no answer and a null
@@ -414,34 +417,49 @@ proven with a 6-digit code. Four layers run at signup (`catalog/views.py`, `cata
 3. **Disposable addresses** — the domain (or any parent domain) must not be in
    `catalog/data/disposable_email_domains.txt`, a ~10,400-domain blocklist bundled with the project.
    Gmail, Outlook, Yahoo and custom business domains are **not** rejected.
-4. **Ownership** — a random 6-digit code is emailed; only entering it activates the account.
+4. **Ownership** — a random 6-digit code is emailed; only entering it creates the account.
 
-Registration flow:
+The signup form also runs the first three checks **before registration** through
+`POST /api/auth/email-check/` `{email}`: as the address is typed (debounced) and on blur it shows
+the exact problem inline and disables **Send verification code**. The endpoint is rate-limited to
+30 checks per minute per IP and never reveals whether an address already has an account; the
+signup endpoint re-runs every check server-side regardless.
 
-1. `POST /api/auth/signup/` `{name, email, password, ref?}` creates the inactive user and an
-   `EmailVerification` row holding a **hashed** code (`make_password`), `expires_at`
-   (`EMAIL_OTP_MINUTES`, default 10) and an attempt counter. It returns **202** and does **not**
-   sign the visitor in. No trial or referral is granted yet.
-2. The visitor enters the code on `verify-email.html`, which posts
-   `POST /api/auth/verify-email/` `{email, code}`. A correct code activates the account, starts the
-   free trial and, if the signup used an invite code, records the referral.
-3. `POST /api/auth/verify-email/resend/` `{email}` mails a fresh code. It always replies
+Everything happens on the single `signup.html` page: email → **Send verification code** → code
+entry showing **Verified** or **Failed** inline → rest of the details → **Sign up** (enabled only
+after the code verifies).
+
+1. `POST /api/auth/signup/` `{email}` validates the address but stores **only** the non-personal
+   `SignupChallenge` and emails the code. It returns **202** with the same body whatever the
+   address is, so it cannot be used to discover registered accounts. No `User`, trial or referral
+   exists yet. If the email cannot be sent, it returns **502** and the challenge is rolled back.
+2. Typing six digits posts `POST /api/auth/verify-code/` `{email, code}`. This only checks the
+   code and reports `verified: true` or `false` (plus a lock flag when attempts run out); it never
+   creates an account. Wrong codes are counted against the challenge.
+3. **Sign up** then posts `POST /api/auth/verify-email/` `{email, code, name, password, ref?}`.
+   On a correct code the account is created with the details typed in the browser, the free trial
+   starts, an invite is recorded, the challenge is deleted and the visitor goes to
+   `login.html?verified=1`. A wrong or expired code gets the same generic response whether or not
+   a challenge exists, so even the final call can't be replayed for information.
+4. `POST /api/auth/verify-email/resend/` `{email}` mails a fresh code. It always replies
    `{"ok": true}` so it can't be used to discover which addresses are registered.
 
-Wrong codes increment `attempts` and the account locks at `EMAIL_OTP_MAX_ATTEMPTS` (default 5).
-Codes expire after `EMAIL_OTP_MINUTES`; resends are limited to one per
-`EMAIL_OTP_RESEND_SECONDS` (default 60) and throttled per IP and per address, and signups are
-throttled to `EMAIL_SIGNUP_RATE_PER_HOUR` (default 10) per network. Signing up again with the same
-email and password while still unverified rotates the code (at most once per minute); the old code
-stops working. Completing a password-reset link also verifies a pending signup, because that link
-also proves mailbox ownership.
+Codes expire after `EMAIL_OTP_MINUTES` (default 10) and lock at `EMAIL_OTP_MAX_ATTEMPTS`
+(default 5) wrong attempts. Resends preserve the original expiry and attempt budget, are limited to
+one per `EMAIL_OTP_RESEND_SECONDS` (default 60), at most five per challenge, and throttled per IP
+and per address; signups are throttled to `EMAIL_SIGNUP_RATE_PER_HOUR` (default 10) per network.
+Signing up again with the same address rotates the code at most once per minute; the old code
+stops working.
 
-Google sign-in skips this step only because Google reports `email_verified=true`; a pending local
-signup with the same address is activated on its first Google login.
+Accounts created before this challenge flow (`is_active=False` with an `EmailVerification` row)
+still finish through `verify-email.html` and `{email, code}`; those legacy rows remain visible in
+**Django Admin → Catalog → Email verifications**. Password reset does not activate an account.
+
+Google sign-in skips the local code because Google reports `email_verified=true`; any outstanding
+signup challenge for that address is discarded.
 
 With the default console email backend the code is printed in the `runserver` console. In
-production, configure SMTP (below) or nobody can activate an account. Pending/verified rows are
-visible in **Django Admin → Catalog → Email verifications**.
+production, configure SMTP (below) or nobody can receive a signup or reset email.
 
 To refresh the disposable-domain blocklist:
 
