@@ -194,7 +194,26 @@
             <button type="button" class="fena-btn" data-act="toggle" aria-label="Play"><i class="fas fa-play"></i></button>
             <span class="fena-time">0:00 / 0:00</span>
             <span class="fena-grow"></span>
-            <button type="button" class="fena-btn fena-speed" data-act="speed" aria-label="Playback speed" title="Playback speed">1×</button>
+            <div class="fena-settings-wrap">
+              <button type="button" class="fena-btn fena-settings-btn" data-act="settings" aria-label="Settings" aria-haspopup="true" aria-expanded="false" title="Settings"><i class="fas fa-sliders-h"></i></button>
+              <div class="fena-menu" role="menu" hidden>
+                <div class="fena-menu-section">
+                  <span class="fena-menu-title">Playback speed</span>
+                  <div class="fena-menu-options">
+                    <button type="button" data-speed="0.5">0.5×</button>
+                    <button type="button" data-speed="0.75">0.75×</button>
+                    <button type="button" data-speed="1" class="is-active">1×</button>
+                    <button type="button" data-speed="1.25">1.25×</button>
+                    <button type="button" data-speed="1.5">1.5×</button>
+                    <button type="button" data-speed="2">2×</button>
+                  </div>
+                </div>
+                <div class="fena-menu-section" data-quality-section hidden>
+                  <span class="fena-menu-title">Quality</span>
+                  <div class="fena-menu-options fena-quality-options"></div>
+                </div>
+              </div>
+            </div>
             <button type="button" class="fena-btn fena-mute" data-act="mute" aria-label="Mute" title="Mute"><i class="fas fa-volume-up"></i></button>
             <input class="fena-volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
             <button type="button" class="fena-btn fena-pip" data-act="pip" aria-label="Picture-in-picture" title="Picture-in-picture" hidden><i class="fas fa-clone"></i></button>
@@ -223,7 +242,11 @@
     const played = shell.querySelector(".fena-played");
     const buffer = shell.querySelector(".fena-buffer");
     const timeLabel = shell.querySelector(".fena-time");
-    const speedBtn = shell.querySelector(".fena-speed");
+    const settingsBtn = shell.querySelector(".fena-settings-btn");
+    const settingsMenu = shell.querySelector(".fena-menu");
+    const speedButtons = shell.querySelectorAll("[data-speed]");
+    const qualitySection = shell.querySelector("[data-quality-section]");
+    const qualityOptions = shell.querySelector(".fena-quality-options");
     const muteBtn = shell.querySelector(".fena-mute");
     const volume = shell.querySelector(".fena-volume");
     const pipBtn = shell.querySelector(".fena-pip");
@@ -236,6 +259,7 @@
     let hideTimer = null;
     let heartbeat = null;
     let lastTouch = 0;
+    let menuOpen = false;
 
     if (!embed) embedLink.hidden = true;
     shell.classList.add("show-controls");
@@ -251,14 +275,42 @@
       if (sessionBox && !sessionBox.hidden) return;
       shell.classList.add("show-controls");
       clearTimeout(hideTimer);
-      if (!video.paused) {
+      if (!video.paused && !menuOpen) {
         hideTimer = setTimeout(() => shell.classList.remove("show-controls"), 2600);
+      }
+    };
+
+    const setMenuOpen = (open) => {
+      menuOpen = open;
+      settingsMenu.hidden = !open;
+      settingsBtn.setAttribute("aria-expanded", String(open));
+      shell.classList.toggle("menu-open", open);
+      if (open) {
+        clearTimeout(hideTimer);
+        shell.classList.add("show-controls");
+      } else {
+        showControls();
       }
     };
 
     const stopHeartbeat = () => {
       clearInterval(heartbeat);
       heartbeat = null;
+    };
+
+    // Tell the server playback stopped so the idle clock starts again right away.
+    const stopWatching = () => {
+      stopHeartbeat();
+      if (!lastTouch) return;
+      lastTouch = 0;
+      fetch("/api/auth/session/touch/", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        keepalive: true,
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrfCookie() },
+        body: JSON.stringify({ watching: false }),
+      }).catch(() => {});
     };
 
     const expirePlayback = () => {
@@ -272,7 +324,9 @@
     };
 
     const touchSession = async () => {
-      if (video.paused || video.ended || document.hidden) return;
+      // Playback can continue while the tab is hidden (audio, picture-in-picture),
+      // so only the video's own state decides whether the viewer is watching.
+      if (video.paused || video.ended) return;
       if (Date.now() - lastTouch < 60 * 1000) return;
       lastTouch = Date.now();
       try {
@@ -281,7 +335,7 @@
           credentials: "same-origin",
           cache: "no-store",
           headers: { "Content-Type": "application/json", "X-CSRFToken": csrfCookie() },
-          body: "{}",
+          body: JSON.stringify({ watching: true }),
         });
         if (res.redirected) {
           expirePlayback();
@@ -320,8 +374,9 @@
         showError();
         return;
       }
-      // Safari and iOS play HLS natively; everything else gets hls.js on demand.
-      if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      // iPhones and iPads use the native HLS player (hls.js needs Media Source
+      // Extensions). Everywhere else hls.js gives us the quality menu.
+      if (isAppleTouch() && video.canPlayType("application/vnd.apple.mpegurl")) {
         video.src = hlsSrc;
         return;
       }
@@ -334,7 +389,11 @@
           }
           const hls = new Hls({ maxBufferLength: 30, maxMaxBufferLength: 60 });
           video.fenaHls = hls;
-          hls.on(Hls.Events.MANIFEST_PARSED, () => showSpinner(false));
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            showSpinner(false);
+            renderQuality(hls);
+          });
+          hls.on(Hls.Events.LEVELS_UPDATED, () => renderQuality(hls));
           hls.on(Hls.Events.ERROR, (_, data) => {
             if (!data.fatal) return;
             if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
@@ -373,6 +432,11 @@
     });
     // A double-tap on phones is also a double click, so it lands here as well.
     video.addEventListener("click", () => {
+      if (menuOpen) {
+        setMenuOpen(false);
+        showControls();
+        return;
+      }
       if (touchFirst && controlsWereHidden && !video.paused) {
         showControls();
         return;
@@ -393,18 +457,18 @@
       setPlayIcon(true);
       clearTimeout(hideTimer);
       showControls();
-      stopHeartbeat();
+      stopWatching();
     });
     video.addEventListener("ended", () => {
-      stopHeartbeat();
+      stopWatching();
       shell.classList.remove("is-playing");
       setPlayIcon(true);
       showControls();
     });
 
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) stopHeartbeat();
-      else if (!video.paused && !video.ended) startHeartbeat();
+      if (video.paused || video.ended) stopHeartbeat();
+      else startHeartbeat();
     });
     video.addEventListener("waiting", () => showSpinner(true));
     video.addEventListener("playing", () => showSpinner(false));
@@ -458,12 +522,58 @@
     });
     video.addEventListener("volumechange", updateVolumeIcon);
 
-    const speeds = [1, 1.25, 1.5, 0.75, 2];
-    let speedIndex = 0;
-    speedBtn.addEventListener("click", () => {
-      speedIndex = (speedIndex + 1) % speeds.length;
-      video.playbackRate = speeds[speedIndex];
-      speedBtn.textContent = `${speeds[speedIndex]}×`;
+    const setSpeed = (rate) => {
+      video.playbackRate = rate;
+      speedButtons.forEach((btn) => {
+        btn.classList.toggle("is-active", Number(btn.dataset.speed) === rate);
+      });
+    };
+    speedButtons.forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setSpeed(Number(btn.dataset.speed));
+        setMenuOpen(false);
+      });
+    });
+
+    let qualityChoice = -1;
+    const qualityLabel = (level) =>
+      level.height ? `${level.height}p` : `${Math.round((level.bitrate || 0) / 1000)}k`;
+    const renderQuality = (hls) => {
+      if (!qualitySection || !qualityOptions) return;
+      if (!hls || !Array.isArray(hls.levels) || hls.levels.length < 2) {
+        qualitySection.hidden = true;
+        return;
+      }
+      qualitySection.hidden = false;
+      qualityOptions.innerHTML =
+        `<button type="button" data-level="-1"${qualityChoice === -1 ? ' class="is-active"' : ""}>Auto</button>` +
+        hls.levels
+          .map(
+            (level, index) =>
+              `<button type="button" data-level="${index}"${qualityChoice === index ? ' class="is-active"' : ""}>${esc(qualityLabel(level))}</button>`
+          )
+          .join("");
+      qualityOptions.querySelectorAll("[data-level]").forEach((btn) => {
+        btn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          qualityChoice = Number(btn.dataset.level);
+          hls.currentLevel = qualityChoice;
+          qualityOptions.querySelectorAll("[data-level]").forEach((option) => {
+            option.classList.toggle("is-active", option === btn);
+          });
+          setMenuOpen(false);
+        });
+      });
+    };
+
+    settingsBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setMenuOpen(!menuOpen);
+    });
+    settingsMenu.addEventListener("click", (event) => event.stopPropagation());
+    document.addEventListener("click", (event) => {
+      if (menuOpen && !shell.contains(event.target)) setMenuOpen(false);
     });
 
     if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === "function") {
@@ -478,8 +588,14 @@
     }
 
     shell.addEventListener("keydown", (event) => {
-      if (event.target !== shell) return;
       const key = event.key;
+      if (key === "Escape" && menuOpen) {
+        event.preventDefault();
+        setMenuOpen(false);
+        settingsBtn.focus();
+        return;
+      }
+      if (event.target !== shell) return;
       if (key === " " || key === "k") {
         event.preventDefault();
         togglePlay();
@@ -505,7 +621,7 @@
     );
     // With a mouse, leaving the video while it plays puts the controls away.
     shell.addEventListener("pointerleave", () => {
-      if (!video.paused && !video.ended) shell.classList.remove("show-controls");
+      if (!menuOpen && !video.paused && !video.ended) shell.classList.remove("show-controls");
     });
     // Drop focus after a pointer click so the control bar cannot stay pinned open.
     shell.addEventListener("pointerup", (event) => {

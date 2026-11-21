@@ -331,6 +331,13 @@ sudo certbot --nginx -d fenatulabe.com -d www.fenatulabe.com
   `DEBUG=False` nginx **must** serve admin-uploaded posters/backdrops from `media/`.
 * **`location /static/`** — served from `staticfiles/` (created by `collectstatic`);
   re-run `collectstatic` after every deploy that changes CSS/JS/images.
+* **Static caching** — WhiteNoise marks versioned app assets (`style.css`, `app.js`,
+  `player.js`, `data.js`, `hls.min.js`, `fonts/`, `vendor/`, `img/`) as one-year
+  `immutable`, while Django/Jazzmin admin files keep a 60-second cache. When you edit
+  one of those app assets, bump its `?v=` in `templates/base.html` (or use a new image
+  filename) so browsers fetch the new copy. `brotli` in `requirements.txt` lets
+  `collectstatic` write `.br` files; nginx's `gzip_static on` serves the pre-compressed
+  `.gz`/`.br` files instead of compressing on every request.
 
 ---
 
@@ -388,6 +395,7 @@ https://fenatulabe.com/api/bunny/webhook/?secret=<BUNNY_WEBHOOK_SECRET>
 - [ ] TLS active (certbot); HTTP redirects to HTTPS.
 - [ ] Bunny webhook URL updated to `https://<your-domain>/api/bunny/webhook/?secret=…` and tested.
 - [ ] Admin → upload a short video → status climbs to **Ready** → watch page plays it.
+- [ ] If any plan allows downloads: Bunny Stream → Encoding → **MP4 Fallback** on, and plans set under Billing → Plans (§16.8).
 
 ---
 
@@ -623,6 +631,39 @@ To give an ordinary user viewing time without Pesapal:
 The Subscriptions list also shows a **Days left** column and whether each row currently grants
 access. Rows created by hand start as *Active* with a 30-day expiry pre-filled.
 
+### 16.8 Offline downloads (admin-controlled, per plan)
+
+The custom player's settings (gear) menu only holds **playback speed** and **quality** — there is
+deliberately no download option there. Downloads are a plan perk granted by the admin instead:
+
+1. **Bunny first:** Stream → the library → **Encoding** → enable **MP4 Fallback** (720p is enough;
+   the player picks up to 1080p). Bunny only generates MP4s for videos encoded *after* the setting
+   is enabled, so re-upload older titles if they should be downloadable.
+2. **Django Admin → Billing → Plans:** set **Allow downloads** and **Download limit per term**
+   (`0` = unlimited). Leave both at their defaults to keep a plan download-free.
+3. **Per subscriber:** **Billing → Movie downloads** lists every title saved, and each
+   **Subscription** row has an inline of the same records with a **Downloads** count
+   (e.g. `3 / 10`). Delete a record to free that slot again for the current term.
+
+How it behaves:
+
+* Limits are **per term** (`MovieDownload` rows hang off the Subscription), so a renewal or a new
+  plan starts the count from zero.
+* Re-downloading a title already saved in the same term does **not** use another slot.
+* The check runs server-side under a row lock (`select_for_update`), so refreshing the page or
+  racing two tabs can't exceed the limit.
+* Only titles with `bunny_video_id` + Ready status are offered; episodes of series are not.
+* The MP4 link is only returned by `POST /movies/<slug>/download/` after the quota check — it is
+  never included in the catalogue JSON, so it can't be scraped or hotlinked.
+* Bunny serves MP4s **inline** (the browser plays them). The site says
+  "If it starts playing, use your browser's save option" — that is expected.
+* Staff accounts bypass plans entirely, so they have no download allowance (`∞` access but no
+  buttons); use a normal subscriber account to test the flow.
+
+If downloads 403/404 while everything above is set, check the Bunny pull zone: **Token
+Authentication**, **Allowed Referrers** and **Block Direct Access** must all permit plain
+`play_720p.mp4` requests for the CDN hostname in `BUNNY_CDN_HOSTNAME`.
+
 ---
 
 ## 17. The `.env` file
@@ -706,16 +747,17 @@ SECURE_SSL_REDIRECT=True
 | `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | No | empty | SMTP credentials (use an app password, not your login) |
 | `DEFAULT_FROM_EMAIL` | No | `Fena Tulabe <no-reply@fenatulabe.demo>` | Sender address on outgoing mail |
 | `PASSWORD_RESET_TIMEOUT` | No | `3600` | Reset-link lifetime in seconds |
-| `SESSION_IDLE_MINUTES` | No | `20` | Minutes of inactivity before a sign-in without "Remember me" ends. Playback sends a heartbeat, so watching counts as activity |
-| `SESSION_ABSOLUTE_DAYS` | No | `7` | Longest a non-remembered sign-in can last, even with constant activity |
+| `SESSION_IDLE_MINUTES` | No | `20` | Minutes of inactivity before a sign-in without "Remember me" ends. While the video is playing the idle clock is paused; pausing/leaving the player resumes it |
+| `SESSION_ABSOLUTE_DAYS` | No | `7` | Longest a non-remembered sign-in can last, even with constant activity (also applies while watching) |
 | `SESSION_REMEMBER_DAYS` | No | `30` | How long a "Remember me" sign-in lasts (no idle timeout) |
 | `ADMIN_SESSION_IDLE_MINUTES` | No | `15` | Minutes of inactivity before a staff `/admin/` session is signed out |
+| `WATCH_LEASE_SECONDS` | No | `180` | How long the player's heartbeat keeps the idle timeout paused after the last playback ping. The player pings every 60 s while playing, so a dropped heartbeat still leaves ~3 minutes before the idle clock matters |
 | `MAX_SIGNED_IN_DEVICES` | No | `5` | Devices that can stay signed in to one account at once; a new sign-in beyond the limit ends the least recently used session |
 | `EMAIL_TIMEOUT` | No | `15` | Seconds to wait on SMTP before giving up (keeps serverless requests fast) |
 | `SITE_URL` | No | empty | Base URL in emailed reset links, e.g. `https://fenatulabe.com`. Empty = use the request's host |
 | `BUNNY_LIBRARY_ID` | Yes (admin uploads) | empty | Bunny dashboard → Stream → library → API |
 | `BUNNY_API_KEY` | Yes (admin uploads) | empty | Bunny Stream `AccessKey` for the same library |
-| `BUNNY_CDN_HOSTNAME` | No | empty | Pull-zone hostname; reserved for future direct MP4 URLs |
+| `BUNNY_CDN_HOSTNAME` | No | empty | Pull-zone hostname; used for the player's HLS stream and for plan-approved MP4 downloads (`play_720p.mp4`), see §16.8 |
 | `BUNNY_WEBHOOK_SECRET` | Yes (production) | empty | Shared secret checked by `/api/bunny/webhook/` (§8) |
 | `PESAPAL_ENV` | No | `sandbox` | `sandbox` (cybqa.pesapal.com) or `live` (pay.pesapal.com) |
 | `PESAPAL_CONSUMER_KEY` | Yes (payments) | empty | Pesapal dashboard → Settings → API Keys |

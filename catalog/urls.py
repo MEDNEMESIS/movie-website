@@ -4,6 +4,7 @@ from . import views
 
 urlpatterns = [
     path("movies/", views.movie_list, name="movie-list"),
+    path("movies/<slug:slug>/download/", views.movie_download, name="movie-download"),
     path("movies/<slug:slug>/", views.movie_detail, name="movie-detail"),
     path("episodes/<int:pk>/", views.episode_detail, name="episode-detail"),
     path("vjs/", views.vj_list, name="vj-list"),

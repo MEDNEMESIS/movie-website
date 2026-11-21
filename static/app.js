@@ -331,7 +331,15 @@ function watchlistIds() {
 }
 
 function avatarUrl(name) {
-  return `https://ui-avatars.com/api/?name=${encodeURIComponent(name || "Guest")}&background=4dbf00&color=fff`;
+  const initials =
+    (name || "Guest")
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part.replace(/[^A-Za-z0-9]/g, "").charAt(0).toUpperCase())
+      .join("") || "G";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="#4dbf00"/><text x="32" y="41" font-family="Roboto,Arial,sans-serif" font-size="26" font-weight="700" fill="#fff" text-anchor="middle">${initials}</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
 function hasAccess() {
@@ -1094,19 +1102,37 @@ function renderEpisodes(movie) {
     </div>`;
 }
 
-function renderDetails() {
+function downloadLabel(download) {
+  if (!download.available) return "Download unavailable";
+  if (!download.allowed) return "Download limit reached";
+  return download.remaining == null ? "Download" : `Download (${download.remaining} left)`;
+}
+
+async function renderDetails() {
   const movie = getMovie(qs("id"));
   const hero = document.getElementById("detailsHero");
   const related = document.getElementById("related");
   const relatedSection = document.getElementById("relatedSection");
   if (!hero) return;
-  hero.removeAttribute("aria-busy");
   if (!movie) {
+    hero.removeAttribute("aria-busy");
     if (relatedSection) relatedSection.hidden = true;
     hero.innerHTML = `<div><h1 class="featured-heading">Title not found</h1><p class="featured-desc">Add it in Django Admin first.</p></div>`;
     return;
   }
+  // The catalogue payload is lean, so the detail endpoint adds cast, episodes
+  // and the viewer's download allowance.
+  if (hasAccess()) {
+    try {
+      const res = await apiFetch(`/movies/${encodeURIComponent(movie.id)}/`);
+      if (res.ok) Object.assign(movie, await res.json());
+    } catch (error) {
+      // Keep the catalogue card usable if the detail call fails.
+    }
+  }
+  hero.removeAttribute("aria-busy");
   const saved = watchlistIds().includes(movie.id);
+  const download = movie.download || {};
   hero.style.background = `linear-gradient(to right, rgba(0,0,0,.85), rgba(0,0,0,.35)), url('${movie.backdrop}')`;
   hero.innerHTML = `
     <img class="details-poster" src="${movie.poster}" alt="${movie.title}">
@@ -1123,10 +1149,18 @@ function renderDetails() {
             ? `<a class="btn" href="watch.html?id=${movie.id}"><i class="fas fa-play"></i> Play</a>`
             : `<a class="btn" href="plans.html"><i class="fas fa-lock"></i> Choose a plan to watch</a>`
         }
+        ${
+          download.enabled
+            ? `<button class="btn ghost" id="downloadBtn"${download.allowed ? "" : " disabled"} title="Opens the MP4 in a new tab">
+                <i class="fas fa-download"></i> ${downloadLabel(download)}
+              </button>`
+            : ""
+        }
         <button class="btn ghost" id="saveBtn">${saved ? "In watchlist" : "Add to watchlist"}</button>
         <a class="btn ghost" target="_blank" rel="noopener" href="${whatsappShareUrl(movie.title, pageUrl("details.html", { id: movie.id }))}">
           <i class="fab fa-whatsapp"></i> Share
         </a>
+        <span class="download-status" id="downloadStatus" role="status" aria-live="polite" hidden></span>
       </div>
     </div>`;
   const castMount = document.getElementById("cast");
@@ -1156,17 +1190,69 @@ function renderDetails() {
       ? "In watchlist"
       : "Add to watchlist";
   });
+
+  const downloadBtn = document.getElementById("downloadBtn");
+  if (downloadBtn) {
+    downloadBtn.addEventListener("click", async () => {
+      if (!requireAuth("login.html")) {
+        location.href = "login.html?next=" + encodeURIComponent("details.html?id=" + movie.id);
+        return;
+      }
+      const status = document.getElementById("downloadStatus");
+      const original = downloadBtn.innerHTML;
+      const setStatus = (message, isError = false) => {
+        if (!status) return;
+        status.textContent = message;
+        status.hidden = !message;
+        status.classList.toggle("is-error", Boolean(message) && isError);
+      };
+      const syncButton = (next) => {
+        if (!next) return;
+        downloadBtn.disabled = !next.allowed;
+        downloadBtn.innerHTML = `<i class="fas fa-download"></i> ${downloadLabel(next)}`;
+      };
+      const fail = (message, next) => {
+        setStatus(message, true);
+        if (next) syncButton(next);
+        else {
+          downloadBtn.disabled = false;
+          downloadBtn.innerHTML = original;
+        }
+      };
+      downloadBtn.disabled = true;
+      downloadBtn.innerHTML = `<i class="fas fa-circle-notch fa-spin"></i> Preparing…`;
+      setStatus("Preparing your download…");
+      // Open the tab now, while the click still counts as a user gesture.
+      const tab = window.open("", "_blank");
+      if (tab) tab.opener = null;
+      try {
+        const res = await apiFetch(`/movies/${encodeURIComponent(movie.id)}/download/`, {
+          method: "POST",
+          body: "{}",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          if (tab) tab.close();
+          fail(data.error || "This download could not be prepared.", data.download);
+          return;
+        }
+        setStatus("Download opened in a new tab. If it starts playing, use your browser's save option.");
+        syncButton(data.download);
+        if (tab && !tab.closed) tab.location.href = data.url;
+        else location.href = data.url;
+      } catch (error) {
+        if (tab) tab.close();
+        fail("Could not reach the server. Please try again.", null);
+      }
+    });
+  }
+
   if (related) {
     const matches = MOVIES.filter((m) => m.id !== movie.id && m.genre.some((g) => movie.genre.includes(g))).slice(0, 8);
     related.innerHTML = matches.map((m) => movieCard(m)).join("");
     if (relatedSection) relatedSection.hidden = !matches.length;
   }
-  if (movie.type === "series") {
-    fetch(`${API_BASE}/movies/${encodeURIComponent(movie.id)}/`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && renderEpisodes(d))
-      .catch(() => {});
-  }
+  if (movie.type === "series") renderEpisodes(movie);
 }
 
 async function renderWatch() {
@@ -2153,9 +2239,16 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) location.reload();
 });
 
+// Pages whose renderers read the catalogue from MOVIES. Everything else
+// (landing, auth, plans, profile) skips that request entirely.
+const PAGES_WITH_MOVIES = new Set(["home", "movies", "series", "popular", "trends", "search", "details", "watch"]);
+
 document.addEventListener("DOMContentLoaded", async () => {
-  await fetchMovies();
-  await fetchSession();
+  const page = document.body.dataset.page || "home";
+  await Promise.all([
+    PAGES_WITH_MOVIES.has(page) ? fetchMovies() : Promise.resolve(),
+    fetchSession(),
+  ]);
   await fetchWatchlist();
   boot();
 });

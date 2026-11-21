@@ -36,6 +36,24 @@ def has_access(user):
     return is_admin_account(user) or current_subscription(user) is not None
 
 
+def download_allowance(user, sub=None):
+    """Downloads follow the current term's plan; no plan means no download rights."""
+    if sub is None:
+        sub = current_subscription(user)
+    plan = sub.plan if sub else None
+    enabled = bool(plan and plan.downloads_enabled)
+    limit = plan.download_limit if plan else 0
+    used = sub.downloads.count() if enabled else 0
+    remaining = max(0, limit - used) if enabled and limit else None
+    return {
+        "enabled": enabled,
+        "limit": limit,
+        "used": used,
+        "remaining": remaining,
+        "allowed": enabled and (limit == 0 or used < limit),
+    }
+
+
 def apply_status(payment, payload):
     """Sync a Payment from a Pesapal transaction-status response and grant access when paid."""
     try:
@@ -59,10 +77,18 @@ def access_payload(user):
             "expires_at": None,
             "days_left": None,
             "unlimited": True,
+            "downloads": {"enabled": False, "limit": 0, "used": 0, "remaining": None, "allowed": False},
         }
     sub = current_subscription(user)
     if sub is None:
-        return {"access": False, "status": "none", "plan": None, "expires_at": None, "days_left": 0}
+        return {
+            "access": False,
+            "status": "none",
+            "plan": None,
+            "expires_at": None,
+            "days_left": 0,
+            "downloads": {"enabled": False, "limit": 0, "used": 0, "remaining": None, "allowed": False},
+        }
     if sub.plan:
         plan_name = sub.plan.name
     elif sub.status == Subscription.Status.TRIALING:
@@ -78,4 +104,5 @@ def access_payload(user):
         "expires_at": sub.expires_at.isoformat(),
         # Rounded up so a fresh 7-day trial reads "7 days left", not 6.
         "days_left": max(0, ceil((sub.expires_at - timezone.now()).total_seconds() / 86400)),
+        "downloads": download_allowance(user, sub),
     }

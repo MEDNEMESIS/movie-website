@@ -39,6 +39,14 @@ def _hls_url(video_id, ready):
     return f"https://{host.split('//')[-1].strip('/')}/{video_id}/playlist.m3u8"
 
 
+def _mp4_url(video_id, ready, height=720):
+    """Bunny Stream's MP4 fallback, used only for plan-approved downloads."""
+    host = settings.BUNNY_CDN_HOSTNAME
+    if not (ready and video_id and host):
+        return ""
+    return f"https://{host.split('//')[-1].strip('/')}/{video_id}/play_{height}p.mp4"
+
+
 class VJ(models.Model):
     """A translator/narrator who voices titles. Applications are reviewed before going public."""
 
@@ -214,8 +222,14 @@ class Movie(models.Model):
     def hls_url(self):
         return _hls_url(self.bunny_video_id, self.stream_ready)
 
-    def to_api(self):
-        return {
+    @property
+    def download_url(self):
+        if self.kind != self.Kind.MOVIE:
+            return ""
+        return _mp4_url(self.bunny_video_id, self.stream_ready)
+
+    def to_api(self, include_cast=True):
+        payload = {
             "id": self.slug,
             "title": self.title,
             "year": self.year,
@@ -230,13 +244,15 @@ class Movie(models.Model):
             "featured": self.featured,
             "tags": self.tags,
             "vj": self.vj.summary() if self.vj and self.vj.is_public else None,
-            "cast": [member.to_api() for member in self.cast.all()],
             "embed_url": self.embed_url,
             "hls_url": self.hls_url,
             "stream_ready": self.stream_ready,
             "encode_progress": self.encode_progress,
             "stream_status": self.get_stream_status_display(),
         }
+        if include_cast:
+            payload["cast"] = [member.to_api() for member in self.cast.all()]
+        return payload
 
 
 class CastMember(models.Model):
@@ -347,6 +363,16 @@ class Plan(models.Model):
     price_usd = models.DecimalField(max_digits=8, decimal_places=2)
     tagline = models.CharField(max_length=200, blank=True)
     perks = models.JSONField(default=list, blank=True, help_text='JSON list for the plans page, e.g. ["HD streaming"].')
+    downloads_enabled = models.BooleanField(
+        "Allow downloads",
+        default=False,
+        help_text="Let subscribers save titles as MP4. Requires MP4 Fallback on the Bunny Stream library.",
+    )
+    download_limit = models.PositiveIntegerField(
+        "Download limit per term",
+        default=0,
+        help_text="Maximum titles a subscriber can download in one term. 0 means unlimited.",
+    )
     is_active = models.BooleanField(default=True)
     sort_order = models.PositiveIntegerField(default=0)
 
@@ -404,6 +430,21 @@ class Subscription(models.Model):
             started_at=starts,
             expires_at=starts + timedelta(days=int(days)),
         )
+
+
+class MovieDownload(models.Model):
+    """One row per title saved during a subscription term, so the plan limit is per term."""
+
+    subscription = models.ForeignKey(Subscription, on_delete=models.CASCADE, related_name="downloads")
+    movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name="downloads")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["subscription", "movie"], name="unique_movie_download")]
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.movie} for {self.subscription.user}"
 
 
 class ReferralProfile(models.Model):

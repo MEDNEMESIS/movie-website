@@ -14,27 +14,30 @@ from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.core.validators import URLValidator, validate_email
+from django.db import transaction
 from django.db.models import Count, Q
 from django.http import JsonResponse
-from django.shortcuts import redirect
+from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import url_has_allowed_host_and_scheme, urlsafe_base64_decode, urlsafe_base64_encode
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_GET, require_http_methods
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from . import billing, bunny, pesapal
 from .middleware import enforce_device_limit
 from .models import (
     Episode,
     Movie,
+    MovieDownload,
     Payment,
     Plan,
     Referral,
     ReferralProfile,
     ReleaseNotificationState,
+    Subscription,
     UserDevice,
     VJ,
     WatchlistItem,
@@ -70,9 +73,11 @@ def _begin_session(request, remember):
         request.session.set_expiry(0)
 
 
-def _strip_stream(payload, request):
+def _strip_stream(payload, request, access=None):
     """Hide the player URLs from anyone without active access; keep the catalogue browsable."""
-    if billing.has_access(request.user):
+    if access is None:
+        access = billing.has_access(request.user)
+    if access:
         payload["locked"] = False
     else:
         payload["locked"] = True
@@ -81,10 +86,18 @@ def _strip_stream(payload, request):
     return payload
 
 
+def _download_payload(user, movie, allowance=None):
+    """Plan-level download rights plus whether Bunny has an MP4 for this title."""
+    allowance = allowance or billing.download_allowance(user)
+    allowance["available"] = bool(movie.download_url)
+    allowance["allowed"] = bool(allowance["allowed"] and allowance["available"])
+    return allowance
+
+
 @login_required
 @require_GET
 def movie_list(request):
-    movies = Movie.objects.filter(is_published=True).select_related("vj").prefetch_related("cast")
+    movies = Movie.objects.filter(is_published=True).select_related("vj")
     tag = request.GET.get("tag")
     kind = request.GET.get("type")
     vj_slug = (request.GET.get("vj") or "").strip()
@@ -99,7 +112,8 @@ def movie_list(request):
         movies = movies.filter(tag_popular=True)
     elif tag == "trends":
         movies = movies.filter(tag_trends=True)
-    payload = [_strip_stream(movie.to_api(), request) for movie in movies]
+    access = billing.has_access(request.user)
+    payload = [_strip_stream(movie.to_api(include_cast=False), request, access) for movie in movies]
     if query:
         payload = [
             item
@@ -124,9 +138,52 @@ def movie_detail(request, slug):
         except bunny.BunnyError:
             pass
     payload = movie.to_api()
+    payload["download"] = _download_payload(request.user, movie)
     if movie.kind == Movie.Kind.SERIES:
         payload["episodes"] = [episode.to_api() for episode in movie.episodes.all()]
     return JsonResponse(payload)
+
+
+@login_required
+@require_POST
+def movie_download(request, slug):
+    """Count a plan-limited download and hand back Bunny's MP4 URL only when allowed."""
+    if not billing.has_access(request.user):
+        return _paywall()
+    movie = get_object_or_404(Movie, slug=slug, is_published=True)
+    sub = billing.current_subscription(request.user)
+    plan = sub.plan if sub else None
+    if not (plan and plan.downloads_enabled):
+        return _json_error("Downloads are not available on your plan.", 403)
+    if not movie.download_url:
+        return _json_error("This title does not have a download ready yet.", 409)
+
+    with transaction.atomic():
+        sub = Subscription.objects.select_for_update().get(pk=sub.pk)
+        plan = sub.plan
+        if not (plan and plan.downloads_enabled):
+            return _json_error("Downloads are not available on your plan.", 403)
+        already = MovieDownload.objects.filter(subscription=sub, movie=movie).exists()
+        used = sub.downloads.count()
+        if not already and plan.download_limit and used >= plan.download_limit:
+            allowance = _download_payload(request.user, movie, billing.download_allowance(request.user, sub=sub))
+            allowance["allowed"] = False
+            return JsonResponse(
+                {"error": f"Your plan allows {plan.download_limit} downloads per term.", "download": allowance},
+                status=403,
+            )
+        if not already:
+            MovieDownload.objects.create(subscription=sub, movie=movie)
+
+    allowance = _download_payload(request.user, movie, billing.download_allowance(request.user, sub=sub))
+    return JsonResponse(
+        {
+            "ok": True,
+            "url": movie.download_url,
+            "filename": f"{movie.slug}.mp4",
+            "download": allowance,
+        }
+    )
 
 
 @require_GET
@@ -171,9 +228,10 @@ def vj_detail(request, slug):
         vj = VJ.objects.get(slug=slug, status=VJ.Status.APPROVED)
     except VJ.DoesNotExist:
         return _json_error("VJ not found.", 404)
-    movies = list(vj.movies.filter(is_published=True).select_related("vj").prefetch_related("cast"))
+    movies = list(vj.movies.filter(is_published=True).select_related("vj"))
     payload = vj.to_api(movie_count=len(movies))
-    payload["movies"] = [_strip_stream(movie.to_api(), request) for movie in movies]
+    access = billing.has_access(request.user)
+    payload["movies"] = [_strip_stream(movie.to_api(include_cast=False), request, access) for movie in movies]
     return JsonResponse(payload)
 
 
@@ -281,7 +339,6 @@ def _me(user):
 
 
 @never_cache
-@login_required
 @require_GET
 def me(request):
     return JsonResponse({"user": _me(request.user)})
@@ -291,8 +348,16 @@ def me(request):
 @login_required
 @require_http_methods(["POST"])
 def session_touch(request):
-    """Heartbeat from the player: watching counts as activity."""
-    return JsonResponse({"ok": True})
+    """Heartbeat from the player: playback pauses the idle clock, pausing resumes it."""
+    data = _json_body(request)
+    watching = True if data is None else bool(data.get("watching", True))
+    now = timezone.now().timestamp()
+    request.session["fena_last_seen"] = now
+    if watching:
+        request.session["fena_watching_until"] = now + settings.WATCH_LEASE_SECONDS
+    else:
+        request.session.pop("fena_watching_until", None)
+    return JsonResponse({"ok": True, "watching": watching})
 
 
 @require_http_methods(["POST"])
@@ -621,8 +686,12 @@ def password_reset_confirm(request):
 @login_required
 @require_GET
 def watchlist_list(request):
-    items = request.user.watchlist_items.select_related("movie").prefetch_related("movie__cast").filter(movie__is_published=True)
-    return JsonResponse([_strip_stream(item.movie.to_api(), request) for item in items], safe=False)
+    items = request.user.watchlist_items.select_related("movie", "movie__vj").filter(movie__is_published=True)
+    access = billing.has_access(request.user)
+    return JsonResponse(
+        [_strip_stream(item.movie.to_api(include_cast=False), request, access) for item in items],
+        safe=False,
+    )
 
 
 @login_required

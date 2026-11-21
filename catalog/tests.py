@@ -19,7 +19,7 @@ from django.test import Client, RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
 from catalog import billing, pesapal
-from catalog.models import CastMember, Movie, Payment, Plan, Referral, ReferralProfile, Subscription, UserDevice, VJ
+from catalog.models import CastMember, Movie, MovieDownload, Payment, Plan, Referral, ReferralProfile, Subscription, UserDevice, VJ
 
 # Sandbox credentials so the client code takes its happy path; HTTP is always mocked.
 SANDBOX = dict(
@@ -42,10 +42,11 @@ class FakeResponse:
         return self._payload
 
 
-def make_plan(code="monthly", name="Monthly", days=30, price="5.00", active=True, cycle="monthly"):
+def make_plan(code="monthly", name="Monthly", days=30, price="5.00", active=True, cycle="monthly", downloads=False, download_limit=0):
     return Plan.objects.create(
         name=name, code=code, cycle=cycle, duration_days=days,
         price_usd=Decimal(price), is_active=active,
+        downloads_enabled=downloads, download_limit=download_limit,
     )
 
 
@@ -553,8 +554,10 @@ class BillingInfoViewTests(TestCase):
 
 
 class SessionViewTests(TestCase):
-    def test_me_requires_login(self):
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 302)
+    def test_me_returns_null_user_when_signed_out(self):
+        resp = self.client.get("/api/auth/me/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIsNone(resp.json()["user"])
 
     def test_me_returns_user_and_is_not_cached(self):
         user = make_user()
@@ -675,6 +678,30 @@ class SessionLifetimeTests(TestCase):
         refreshed = self.client.session["fena_last_seen"]
         self.assertGreater(refreshed, timezone.now().timestamp() - 30)
 
+    def test_playback_lease_pauses_the_idle_clock(self):
+        self.login(remember=False)
+        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES + 5)
+        session = self.client.session
+        session["fena_watching_until"] = timezone.now().timestamp() + settings.WATCH_LEASE_SECONDS
+        session.save()
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+
+    def test_pausing_clears_the_playback_lease(self):
+        self.login(remember=False)
+        resp = post_json(self.client, "/api/auth/session/touch/", {"watching": True})
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("fena_watching_until", self.client.session)
+        post_json(self.client, "/api/auth/session/touch/", {"watching": False})
+        self.assertNotIn("fena_watching_until", self.client.session)
+
+    def test_playback_does_not_bypass_the_absolute_session_cap(self):
+        self.login(remember=False)
+        self.age_session(days=settings.SESSION_ABSOLUTE_DAYS + 1)
+        session = self.client.session
+        session["fena_watching_until"] = timezone.now().timestamp() + settings.WATCH_LEASE_SECONDS
+        session.save()
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
+
 
 class PaywallTests(TestCase):
     def setUp(self):
@@ -712,6 +739,83 @@ class PaywallTests(TestCase):
         item = next(m for m in resp.json() if m["id"] == "demo")
         self.assertTrue(item["locked"])
         self.assertIsNone(item["embed_url"])
+
+
+# --------------------------------------------------------------------------- #
+# Plan downloads
+# --------------------------------------------------------------------------- #
+@override_settings(BUNNY_CDN_HOSTNAME="vz-test.b-cdn.net")
+class DownloadTests(TestCase):
+    def setUp(self):
+        self.user = make_user()
+        self.plan = make_plan(downloads=True, download_limit=2)
+        Subscription.grant(self.user, 30, plan=self.plan)
+        self.movie = self.make_movie("demo", "Demo", "vid-1")
+        self.client.force_login(self.user)
+
+    def make_movie(self, slug, title, video_id, kind=Movie.Kind.MOVIE):
+        return Movie.objects.create(
+            slug=slug, title=title, year=2024, runtime="1h", description="d",
+            genres=["Action"], is_published=True, kind=kind, bunny_video_id=video_id,
+            bunny_library_id="lib", stream_status=Movie.StreamStatus.READY,
+        )
+
+    def test_detail_publishes_allowance_but_not_the_url(self):
+        body = self.client.get(f"/api/movies/{self.movie.slug}/").json()
+        self.assertEqual(
+            body["download"],
+            {"enabled": True, "limit": 2, "used": 0, "remaining": 2, "allowed": True, "available": True},
+        )
+        self.assertNotIn("play_720p.mp4", str(body))
+
+    def test_download_returns_mp4_and_counts_a_title_once(self):
+        url = f"/api/movies/{self.movie.slug}/download/"
+        first = post_json(self.client, url, {})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["url"], "https://vz-test.b-cdn.net/vid-1/play_720p.mp4")
+        self.assertEqual(first.json()["download"]["used"], 1)
+        again = post_json(self.client, url, {})
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["download"]["used"], 1)
+        self.assertEqual(MovieDownload.objects.count(), 1)
+
+    def test_limit_blocks_new_titles_but_not_redownloads(self):
+        second = self.make_movie("second", "Second", "vid-2")
+        third = self.make_movie("third", "Third", "vid-3")
+        self.assertEqual(post_json(self.client, f"/api/movies/{self.movie.slug}/download/", {}).status_code, 200)
+        self.assertEqual(post_json(self.client, f"/api/movies/{second.slug}/download/", {}).status_code, 200)
+        blocked = post_json(self.client, f"/api/movies/{third.slug}/download/", {})
+        self.assertEqual(blocked.status_code, 403)
+        self.assertIn("2 downloads", blocked.json()["error"])
+        self.assertEqual(MovieDownload.objects.count(), 2)
+        again = post_json(self.client, f"/api/movies/{self.movie.slug}/download/", {})
+        self.assertEqual(again.status_code, 200)
+
+    def test_plan_without_downloads_is_refused(self):
+        plain = make_plan(code="plain", download_limit=5)
+        user = make_user("plain@example.com")
+        Subscription.grant(user, 30, plan=plain)
+        self.client.force_login(user)
+        body = self.client.get(f"/api/movies/{self.movie.slug}/").json()
+        self.assertFalse(body["download"]["enabled"])
+        resp = post_json(self.client, f"/api/movies/{self.movie.slug}/download/", {})
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(MovieDownload.objects.count(), 0)
+
+    def test_series_have_no_download_even_on_a_download_plan(self):
+        series = self.make_movie("series", "Series", "vid-series", kind=Movie.Kind.SERIES)
+        body = self.client.get(f"/api/movies/{series.slug}/").json()
+        self.assertFalse(body["download"]["available"])
+        self.assertFalse(body["download"]["allowed"])
+        resp = post_json(self.client, f"/api/movies/{series.slug}/download/", {})
+        self.assertEqual(resp.status_code, 409)
+
+    def test_quota_is_scoped_to_the_current_term(self):
+        post_json(self.client, f"/api/movies/{self.movie.slug}/download/", {})
+        Subscription.grant(self.user, 30, plan=self.plan)
+        body = self.client.get(f"/api/movies/{self.movie.slug}/").json()
+        self.assertEqual(body["download"]["used"], 0)
+        self.assertEqual(body["download"]["remaining"], 2)
 
 
 # --------------------------------------------------------------------------- #
@@ -755,7 +859,10 @@ class VJApiTests(TestCase):
         body = self.client.get("/api/movies/").json()
         movie = next(item for item in body if item["id"] == "vj-film")
         self.assertEqual(movie["vj"]["name"], "Ssalongo Voices")
-        self.assertEqual(movie["cast"], [{"name": "Ada Nakato", "role": "Lead", "photo": ""}])
+        # List payloads stay lean; cast is only serialized for the detail view.
+        self.assertNotIn("cast", movie)
+        detail = self.movie.to_api()
+        self.assertEqual(detail["cast"], [{"name": "Ada Nakato", "role": "Lead", "photo": ""}])
 
     def test_apply_requires_login(self):
         resp = post_json(self.client, "/api/vjs/apply/", {"name": "New Voice", "languages": ["Luganda"]})
@@ -946,7 +1053,8 @@ class AdminSessionIsolationTests(TestCase):
         self.sign_in_both()
         self.client.post("/api/auth/logout/")
         self.assertEqual(self.client.get("/admin/").status_code, 200)
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 302)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+        self.assertIsNone(self.client.get("/api/auth/me/").json()["user"])
 
     def test_admin_logout_keeps_site_signed_in(self):
         self.sign_in_both()

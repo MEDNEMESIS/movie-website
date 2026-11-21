@@ -139,6 +139,10 @@ class SessionIdleTimeoutMiddleware:
     days. Remember-me sessions skip the idle clock but still end after 30 days.
     Staff sessions in /admin/ expire after 15 minutes of inactivity.
 
+    While the player is actually playing it renews a short watch lease, and the
+    idle clock is paused for as long as that lease is fresh. Pausing the film
+    ends the lease so the normal 20-minute clock resumes.
+
     The idle clock is stored in the session and refreshed at most once a minute,
     so ordinary browsing does not write to the database on every API call.
     """
@@ -170,11 +174,15 @@ class SessionIdleTimeoutMiddleware:
             session["fena_login_at"] = login_at
         remember = bool(session.get("fena_remember"))
         last_seen = self._number(session.get("fena_last_seen")) or now
+        watch_until = self._number(session.get("fena_watching_until")) or 0
+        watching = now < watch_until
+        if "fena_watching_until" in session and not watching:
+            session.pop("fena_watching_until", None)
 
         capped_days = settings.SESSION_REMEMBER_DAYS if remember else settings.SESSION_ABSOLUTE_DAYS
         expired = now - login_at > capped_days * 86400
         idle_minutes = settings.ADMIN_SESSION_IDLE_MINUTES if is_admin else settings.SESSION_IDLE_MINUTES
-        if is_admin or not remember:
+        if (is_admin or not remember) and not watching:
             expired = expired or now - last_seen > idle_minutes * 60
 
         if expired:

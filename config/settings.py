@@ -5,6 +5,8 @@ import sys
 import dj_database_url
 from dotenv import load_dotenv
 
+from config.whitenoise_cache import immutable_file_test
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
@@ -114,6 +116,9 @@ SESSION_IDLE_MINUTES = int(os.getenv("SESSION_IDLE_MINUTES", "20"))
 SESSION_ABSOLUTE_DAYS = int(os.getenv("SESSION_ABSOLUTE_DAYS", "7"))
 SESSION_REMEMBER_DAYS = int(os.getenv("SESSION_REMEMBER_DAYS", "30"))
 ADMIN_SESSION_IDLE_MINUTES = int(os.getenv("ADMIN_SESSION_IDLE_MINUTES", "15"))
+# The player renews this short lease every minute; while it is fresh the idle
+# clock is paused, so a film longer than the idle window never signs anyone out.
+WATCH_LEASE_SECONDS = int(os.getenv("WATCH_LEASE_SECONDS", "180"))
 
 # How many devices may stay signed in to one account at the same time. A new
 # sign-in beyond the limit ends the session that has been unused the longest.
@@ -153,7 +158,10 @@ STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
     "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
 }
-
+# Versioned app assets get a one-year immutable cache; admin assets keep the
+# 60-second default so framework upgrades are not pinned behind a stale CSS file.
+WHITENOISE_MAX_AGE = 60
+WHITENOISE_IMMUTABLE_FILE_TEST = immutable_file_test
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 DATA_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024 * 50
@@ -185,7 +193,7 @@ JAZZMIN_SETTINGS = {
     "search_model": ["catalog.Movie"],
     "navigation": [
         {"name": "Catalog", "icon": "fas fa-film", "models": ["catalog.Movie", "catalog.VJ"]},
-        {"name": "Billing", "icon": "fas fa-credit-card", "models": ["catalog.Plan", "catalog.Subscription", "catalog.Payment"]},
+        {"name": "Billing", "icon": "fas fa-credit-card", "models": ["catalog.Plan", "catalog.Subscription", "catalog.MovieDownload", "catalog.Payment"]},
         {"name": "Growth", "icon": "fas fa-gift", "models": ["catalog.ReferralProfile", "catalog.Referral", "catalog.UserDevice"]},
         {"name": "Auth & permissions", "icon": "fas fa-users", "app": "auth"},
     ],

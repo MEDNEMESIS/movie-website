@@ -5,6 +5,7 @@ from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.widgets import AutocompleteSelect
 from django.contrib.auth.models import User
+from django.db.models import Count
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
@@ -19,6 +20,7 @@ from .models import (
     CastMember,
     Episode,
     Movie,
+    MovieDownload,
     Payment,
     Plan,
     Referral,
@@ -40,6 +42,14 @@ class EpisodeInline(admin.TabularInline):
     extra = 1
     fields = ("season", "number", "title", "runtime", "bunny_video_id", "stream_status", "encode_progress")
     readonly_fields = ("stream_status", "encode_progress")
+
+
+class MovieDownloadInline(admin.TabularInline):
+    model = MovieDownload
+    fields = ("movie", "created_at")
+    readonly_fields = ("movie", "created_at")
+    extra = 0
+    verbose_name_plural = "Downloads this term (delete a row to free a slot)"
 
 
 class MovieAdminForm(forms.ModelForm):
@@ -277,9 +287,14 @@ class VJAdmin(admin.ModelAdmin):
 
 @admin.register(Plan)
 class PlanAdmin(admin.ModelAdmin):
-    list_display = ("name", "code", "cycle", "price_usd", "duration_days", "is_active", "sort_order")
-    list_editable = ("price_usd", "duration_days", "is_active", "sort_order")
-    list_filter = ("cycle", "is_active")
+    list_display = (
+        "name", "code", "cycle", "price_usd", "duration_days",
+        "downloads_enabled", "download_limit", "is_active", "sort_order",
+    )
+    list_editable = (
+        "price_usd", "duration_days", "downloads_enabled", "download_limit", "is_active", "sort_order",
+    )
+    list_filter = ("cycle", "downloads_enabled", "is_active")
     prepopulated_fields = {"code": ("name",)}
     ordering = ("sort_order", "duration_days")
 
@@ -319,11 +334,15 @@ class SubscriptionGrantForm(forms.Form):
 @admin.register(Subscription)
 class SubscriptionAdmin(admin.ModelAdmin):
     change_list_template = "admin/catalog/subscription/change_list.html"
-    list_display = ("user", "plan", "status", "started_at", "expires_at", "days_left", "is_current")
+    list_display = ("user", "plan", "status", "started_at", "expires_at", "days_left", "downloads_used", "is_current")
     list_filter = ("status", "plan")
     search_fields = ("user__email", "user__username")
     date_hierarchy = "expires_at"
     readonly_fields = ("is_current",)
+    inlines = [MovieDownloadInline]
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related("plan").annotate(download_count=Count("downloads"))
 
     def get_urls(self):
         custom = [
@@ -371,11 +390,45 @@ class SubscriptionAdmin(admin.ModelAdmin):
 
     days_left.short_description = "Days left"
 
+    @admin.display(description="Downloads")
+    def downloads_used(self, obj):
+        plan = obj.plan
+        if not (plan and plan.downloads_enabled):
+            return "—"
+        return f"{obj.download_count} / {plan.download_limit or '∞'}"
+
     def is_current(self, obj):
         return obj.is_current
 
     is_current.boolean = True
     is_current.short_description = "Grants access now"
+
+
+@admin.register(MovieDownload)
+class MovieDownloadAdmin(admin.ModelAdmin):
+    list_display = ("movie", "subscriber", "plan", "created_at")
+    list_filter = ("subscription__plan", "created_at")
+    search_fields = ("movie__title", "movie__slug", "subscription__user__email", "subscription__user__username")
+    date_hierarchy = "created_at"
+    readonly_fields = ("subscription", "movie", "created_at")
+
+    def get_queryset(self, request):
+        return (
+            super()
+            .get_queryset(request)
+            .select_related("movie", "subscription__user", "subscription__plan")
+        )
+
+    def has_add_permission(self, request):
+        return False
+
+    @admin.display(description="Subscriber", ordering="subscription__user__email")
+    def subscriber(self, obj):
+        return obj.subscription.user
+
+    @admin.display(description="Plan", ordering="subscription__plan__name")
+    def plan(self, obj):
+        return obj.subscription.plan or "—"
 
 
 @admin.register(Payment)

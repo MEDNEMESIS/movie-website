@@ -5,9 +5,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0b0b'/%3E%3Ctext x='16' y='23' font-family='Arial,Helvetica,sans-serif' font-size='17' font-weight='700' fill='%234dbf00' text-anchor='middle'%3Eft%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="{% static 'style.css' %}?v=50">
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&family=Sen:wght@400;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.2/css/all.min.css">
+    <link rel="preconnect" href="https://images.unsplash.com" crossorigin>
+    <link rel="preload" href="{% static 'fonts/sen-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="{% static 'fonts/roboto-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="{% static 'style.css' %}?v=53">
+    <link rel="stylesheet" href="{% static 'vendor/fa/css/all.min.css' %}?v=1">
     <title>{% block title %}Fena Tulabe{% endblock %}</title>
 </head>
 <body class="{% block body_class %}{% endblock %}" data-page="{% block page %}{% endblock %}">
@@ -20,9 +22,9 @@
         </div>
         {% block chrome_footer %}<div id="chrome-footer"></div>{% endblock %}
     </div>
-    <script src="{% static 'data.js' %}?v=3"></script>
-    <script src="{% static 'player.js' %}?v=4"></script>
-    <script src="{% static 'app.js' %}?v=38"></script>
+    <script src="{% static 'data.js' %}?v=3" defer></script>
+    <script src="{% static 'player.js' %}?v=6" defer></script>
+    <script src="{% static 'app.js' %}?v=43" defer></script>
     {% block scripts %}{% endblock %}
 </body>
 </html>
