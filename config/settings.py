@@ -112,6 +112,14 @@ SESSION_LIFETIME_DAYS = int(os.getenv("SESSION_LIFETIME_DAYS", "365"))
 # sign-in beyond the limit ends the session that has been unused the longest.
 MAX_SIGNED_IN_DEVICES = int(os.getenv("MAX_SIGNED_IN_DEVICES", "5"))
 
+# Sign in with Google (server-side OAuth). Create an OAuth client at
+# https://console.cloud.google.com/apis/credentials and register
+# <site>/api/auth/google/callback/ as an authorized redirect URI.
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
+# Optional fixed callback URL; defaults to the host handling the request.
+GOOGLE_REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+
 # Email — used to send password-reset links.
 # Defaults to the console backend so links print to the Django console/log in local dev.
 # In production set EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend + SMTP vars.
