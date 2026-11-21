@@ -108,6 +108,15 @@ LOGIN_URL = "/login.html"
 # reuse the host of the incoming request. Example: https://fenatulabe.com
 SITE_URL = os.getenv("SITE_URL", "").strip().rstrip("/")
 
+# Signup protection: syntax check (email-validator), disposable-domain blocklist
+# and an MX lookup, then a hashed 6-digit code the user must enter. The code is
+# short-lived and capped by attempts so it can't be brute-forced.
+EMAIL_DNS_CHECK = os.getenv("EMAIL_DNS_CHECK", "True").lower() in {"1", "true", "yes"}
+EMAIL_OTP_MINUTES = int(os.getenv("EMAIL_OTP_MINUTES", "10"))
+EMAIL_OTP_MAX_ATTEMPTS = int(os.getenv("EMAIL_OTP_MAX_ATTEMPTS", "5"))
+EMAIL_OTP_RESEND_SECONDS = int(os.getenv("EMAIL_OTP_RESEND_SECONDS", "60"))
+EMAIL_SIGNUP_RATE_PER_HOUR = int(os.getenv("EMAIL_SIGNUP_RATE_PER_HOUR", "10"))
+
 # Session timeouts. Without "remember me" a sign-in ends after 20 minutes with
 # no requests (the player sends a heartbeat while watching) and never lasts more
 # than 7 days. "Remember me" lasts 30 days. Staff /admin/ sessions idle out

@@ -18,6 +18,7 @@ from django.views.decorators.http import require_GET, require_POST
 from . import billing, bunny, pesapal
 from .models import (
     CastMember,
+    EmailVerification,
     Episode,
     Movie,
     MovieDownload,
@@ -481,3 +482,23 @@ class UserDeviceAdmin(admin.ModelAdmin):
     list_filter = ("kind",)
     search_fields = ("user__email", "user__username", "name", "session_key")
     readonly_fields = ("session_key", "user_agent", "ip_address", "created_at", "last_seen")
+
+
+@admin.register(EmailVerification)
+class EmailVerificationAdmin(admin.ModelAdmin):
+    list_display = ("email", "state", "created_at", "expires_at", "attempts", "referral_code")
+    list_filter = ("verified_at",)
+    search_fields = ("user__email", "user__username")
+    exclude = ("code_hash",)
+    readonly_fields = ("user", "referral_code", "created_at", "expires_at", "attempts", "verified_at")
+
+    @admin.display(description="Email", ordering="user__email")
+    def email(self, obj):
+        return obj.user.email
+
+    @admin.display(description="Status")
+    def state(self, obj):
+        return "Verified" if obj.verified_at else "Pending"
+
+    def has_add_permission(self, request):
+        return False

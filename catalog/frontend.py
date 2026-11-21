@@ -25,6 +25,7 @@ PAGES = {
     "become-a-vj",
     "login",
     "signup",
+    "verify-email",
     "forgot-password",
     "reset-password",
 }
@@ -36,6 +37,7 @@ PAGES = {
 PUBLIC_PAGES = {
     "login",
     "signup",
+    "verify-email",
     "forgot-password",
     "reset-password",
     "landing",
@@ -51,7 +53,11 @@ def serve_frontend(request, page="index.html"):
     if name not in PAGES:
         raise Http404()
     authed = request.user.is_authenticated
-    context = {"google_enabled": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET)}
+    context = {
+        "google_enabled": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
+        "otp_minutes": settings.EMAIL_OTP_MINUTES,
+        "otp_resend_seconds": settings.EMAIL_OTP_RESEND_SECONDS,
+    }
     if name == "index" and not authed:
         return render(request, "landing.html", context)
     if name == "landing" and authed:

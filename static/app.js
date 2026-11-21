@@ -2003,7 +2003,13 @@ async function renderPaymentReturn() {
 }
 
 function bindAuthForms() {
-  if (qs("expired") === "1") {
+  if (qs("verified") === "1") {
+    showMessage(
+      "authMsg",
+      "Email verified. Log in to start watching — your free trial starts now.",
+      "success",
+    );
+  } else if (qs("expired") === "1") {
     showMessage(
       "authMsg",
       "You were signed out after a period without activity. Log in to continue where you left off.",
@@ -2042,6 +2048,10 @@ function bindAuthForms() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 403 && data.needs_verification) {
+          location.href = `verify-email.html?email=${encodeURIComponent(email)}`;
+          return;
+        }
         showMessage("authMsg", data.error || "Could not log you in.");
         return;
       }
@@ -2090,6 +2100,10 @@ function bindAuthForms() {
         }),
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 202) {
+        location.href = `verify-email.html?email=${encodeURIComponent(email)}`;
+        return;
+      }
       if (!res.ok) {
         showMessage("authMsg", data.error || "Could not create your account.");
         return;
@@ -2097,6 +2111,86 @@ function bindAuthForms() {
       SESSION = data;
       location.replace("index.html");
     });
+  }
+
+  const verifyForm = document.getElementById("verifyForm");
+  if (verifyForm) {
+    const emailInput = document.getElementById("verifyEmail");
+    const codeInput = document.getElementById("verifyCode");
+    const label = document.getElementById("verifyEmailLabel");
+    const preset = qs("email");
+    if (preset) emailInput.value = preset;
+    const syncEmail = () => {
+      label.textContent = emailInput.value.trim() || "your address";
+    };
+    syncEmail();
+    emailInput.addEventListener("input", syncEmail);
+
+    verifyForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = emailInput.value.trim();
+      const code = codeInput.value.trim();
+      if (!validEmail(email)) {
+        showMessage("verifyMsg", "Enter a valid email address, like you@example.com.");
+        emailInput.focus();
+        return;
+      }
+      if (!/^\d{6}$/.test(code)) {
+        showMessage("verifyMsg", "Enter the 6-digit code from the email.");
+        codeInput.focus();
+        return;
+      }
+      const res = await apiFetch("/auth/verify-email/", {
+        method: "POST",
+        body: JSON.stringify({ email, code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showMessage("verifyMsg", data.error || "Could not verify that code. Try again.");
+        return;
+      }
+      SESSION = null;
+      showMessage("verifyMsg", "Email verified. Taking you to log in…", "success");
+      setTimeout(() => location.replace("login.html?verified=1"), 900);
+    });
+
+    const resend = document.getElementById("resendCode");
+    if (resend) {
+      let remaining = 0;
+      const updateResend = () => {
+        if (remaining <= 0) {
+          resend.disabled = false;
+          resend.textContent = "Resend code";
+          return;
+        }
+        resend.disabled = true;
+        resend.textContent = `Resend in ${remaining}s`;
+        remaining -= 1;
+        setTimeout(updateResend, 1000);
+      };
+      resend.addEventListener("click", async () => {
+        const email = emailInput.value.trim();
+        if (!validEmail(email)) {
+          showMessage("verifyMsg", "Enter a valid email address first.");
+          emailInput.focus();
+          return;
+        }
+        const res = await apiFetch("/auth/verify-email/resend/", {
+          method: "POST",
+          body: JSON.stringify({ email }),
+        });
+        const data = await res.json().catch(() => ({}));
+        showMessage(
+          "verifyMsg",
+          data.message || "If that address still needs verification, a new code is on its way.",
+          res.ok ? "notice" : "error",
+        );
+        if (res.ok) {
+          remaining = Number(resend.dataset.cooldown || 60);
+          updateResend();
+        }
+      });
+    }
   }
 
   const forgot = document.getElementById("forgotForm");
@@ -2172,7 +2266,7 @@ function boot() {
   const page = document.body.dataset.page || "home";
   const isAuth = document.body.classList.contains("auth-body");
   // A signed-in visitor should never see the auth screens (or their own details on them).
-  if ((page === "login" || page === "signup") && getSession()) {
+  if ((page === "login" || page === "signup" || page === "verify-email") && getSession()) {
     location.replace("index.html");
     return;
   }

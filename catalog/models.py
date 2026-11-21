@@ -663,3 +663,28 @@ class ReleaseNotificationState(models.Model):
 
     def __str__(self):
         return f"{self.user} since {self.seen_at:%Y-%m-%d %H:%M}"
+
+
+class EmailVerification(models.Model):
+    """A new signup stays inactive until the 6-digit code mailed to it is entered."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="email_verification"
+    )
+    code_hash = models.CharField(max_length=128)
+    referral_code = models.CharField(max_length=16, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    verified_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    @property
+    def is_pending(self):
+        return self.verified_at is None
+
+    def __str__(self):
+        state = "verified" if self.verified_at else "pending"
+        return f"{self.user.email} ({state})"

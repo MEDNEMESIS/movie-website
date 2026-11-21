@@ -1,16 +1,20 @@
+import hashlib
 import json
 import logging
 import secrets
 import uuid
+from datetime import timedelta
 from urllib.parse import urlencode
 
 import requests
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import User
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.sessions.models import Session
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.core.validators import URLValidator, validate_email
@@ -27,8 +31,10 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
 from . import billing, bunny, pesapal
+from .email_validation import EmailValidationError, validate_signup_email
 from .middleware import enforce_device_limit
 from .models import (
+    EmailVerification,
     Episode,
     Movie,
     MovieDownload,
@@ -71,6 +77,83 @@ def _begin_session(request, remember):
         request.session.set_expiry(settings.SESSION_REMEMBER_DAYS * 24 * 60 * 60)
     else:
         request.session.set_expiry(0)
+
+
+def _client_ip(request):
+    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    return forwarded.split(",")[0].strip() or request.META.get("REMOTE_ADDR", "unknown")
+
+
+def _throttled(scope, key, limit, window_seconds):
+    """Best-effort cache throttle; keeps one account/network from hammering an endpoint."""
+    digest = hashlib.sha256(str(key).encode()).hexdigest()[:24]
+    cache_key = f"fena:rate:{scope}:{digest}"
+    now = timezone.now().timestamp()
+    stamps = [stamp for stamp in cache.get(cache_key, []) if now - stamp < window_seconds]
+    if len(stamps) >= limit:
+        return True
+    stamps.append(now)
+    cache.set(cache_key, stamps, window_seconds)
+    return False
+
+
+def _apply_referral(user, code):
+    """Attach an invite referral once the invitee has proven the address is real."""
+    if not code or Referral.objects.filter(invitee=user).exists():
+        return
+    profile = ReferralProfile.objects.filter(code=code.upper()).first()
+    if profile is None or profile.user_id == user.pk:
+        return
+    if ReferralProfile.invites_remaining(profile.user) > 0:
+        Referral.objects.create(inviter=profile.user, invitee=user)
+
+
+def _verify_account(user):
+    """Activate a pending signup and start its trial only after the email is proven."""
+    with transaction.atomic():
+        user = User.objects.select_for_update().get(pk=user.pk)
+        verification = EmailVerification.objects.select_for_update().filter(user=user).first()
+        if verification is None or verification.verified_at is not None:
+            return user
+        if not user.is_active:
+            user.is_active = True
+            user.save(update_fields=["is_active"])
+        verification.verified_at = timezone.now()
+        verification.save(update_fields=["verified_at"])
+        billing.start_trial(user)
+        _apply_referral(user, verification.referral_code)
+    return user
+
+
+def _issue_verification(user, referral_code=""):
+    """Create (or rotate) a hashed 6-digit code and email it to the address."""
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    now = timezone.now()
+    minutes = max(1, settings.EMAIL_OTP_MINUTES)
+    verification = EmailVerification.objects.filter(user=user).first()
+    if verification is None:
+        verification = EmailVerification(user=user)
+    if referral_code:
+        verification.referral_code = referral_code
+    verification.code_hash = make_password(code)
+    verification.created_at = now
+    verification.expires_at = now + timedelta(minutes=minutes)
+    verification.attempts = 0
+    verification.verified_at = None
+    verification.save()
+
+    send_mail(
+        subject="Your Fena Tulabe verification code",
+        message=(
+            f"Hi {user.get_full_name() or user.username},\n\n"
+            f"Your Fena Tulabe verification code is: {code}\n\n"
+            f"Enter it on the verification page within {minutes} minutes. "
+            "If you didn't sign up, ignore this email — the account stays inactive."
+        ),
+        from_email=settings.DEFAULT_FROM_EMAIL,
+        recipient_list=[user.email],
+    )
+    return verification
 
 
 def _strip_stream(payload, request, access=None):
@@ -365,19 +448,21 @@ def signup(request):
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
+    if _throttled(
+        "signup-ip", _client_ip(request), settings.EMAIL_SIGNUP_RATE_PER_HOUR, 3600
+    ):
+        return _json_error("Too many sign-up attempts from this network. Try again later.", 429)
     name = (data.get("name") or "").strip()
     email = (data.get("email") or "").strip().lower()
     password = data.get("password") or ""
     if not name or not email:
         return _json_error("Name and email are required.")
     try:
-        validate_email(email)
-    except ValidationError:
-        return _json_error("Enter a valid email address, like you@example.com.")
+        email = validate_signup_email(email)
+    except EmailValidationError as exc:
+        return _json_error(str(exc))
     if len(password) < 6:
         return _json_error("Password must be at least 6 characters.")
-    if User.objects.filter(email=email).exists():
-        return _json_error("That email already has a Fena Tulabe account.")
     invite_code = (data.get("ref") or "").strip().upper()
     referral_profile = None
     if invite_code:
@@ -389,13 +474,58 @@ def signup(request):
                 "This invite has reached its 20-friend limit. "
                 "You can still create an account without an invite code."
             )
-    user = User.objects.create_user(username=email, email=email, password=password, first_name=name)
-    if referral_profile is not None:
-        Referral.objects.create(inviter=referral_profile.user, invitee=user)
-    billing.start_trial(user)
-    login(request, user)
-    _begin_session(request, remember=False)
-    return JsonResponse(_me(user), status=201)
+
+    existing = User.objects.filter(email=email).first()
+    if existing is not None:
+        pending = EmailVerification.objects.filter(user=existing, verified_at__isnull=True).first()
+        if pending is not None and not existing.is_active and existing.check_password(password):
+            recent = (
+                timezone.now() - pending.created_at
+            ).total_seconds() < settings.EMAIL_OTP_RESEND_SECONDS
+            if not recent:
+                try:
+                    _issue_verification(existing, invite_code)
+                except Exception:
+                    logger.exception("Verification email failed for %s", email)
+                    return _json_error(
+                        "We couldn't send the verification email. Please try again in a moment.", 502
+                    )
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "requires_verification": True,
+                    "message": f"Check {email} for the 6-digit verification code, then enter it.",
+                },
+                status=202,
+            )
+        if existing.is_active:
+            return _json_error("That email already has a Fena Tulabe account.")
+        return _json_error(
+            "That email is waiting for verification. Use the same password you signed up with "
+            "to resend the code, or log in if you have already verified it."
+        )
+
+    user = User.objects.create_user(
+        username=email, email=email, password=password, first_name=name, is_active=False
+    )
+    try:
+        _issue_verification(user, invite_code)
+    except Exception:
+        logger.exception("Verification email failed for %s", email)
+        return _json_error(
+            "We couldn't send the verification email. Please try again in a moment.", 502
+        )
+    return JsonResponse(
+        {
+            "ok": True,
+            "requires_verification": True,
+            "message": (
+                f"We sent a 6-digit verification code to {email}. "
+                "Enter it on the verification page to activate your account."
+            ),
+        },
+        status=202,
+    )
 
 
 @require_http_methods(["POST"])
@@ -410,6 +540,24 @@ def login_view(request):
         return _json_error("Enter a valid email address, like you@example.com.")
     user = authenticate(request, username=email, password=data.get("password") or "")
     if user is None:
+        pending = (
+            EmailVerification.objects.filter(
+                user__email=email, user__is_active=False, verified_at__isnull=True
+            )
+            .select_related("user")
+            .first()
+        )
+        if pending is not None and pending.user.check_password(data.get("password") or ""):
+            return JsonResponse(
+                {
+                    "error": (
+                        "Verify your email before logging in. Enter the 6-digit code we sent you. "
+                        "If it expired, request a new one on the verification page."
+                    ),
+                    "needs_verification": True,
+                },
+                status=403,
+            )
         return _json_error("No matching Fena Tulabe account. Check your details or sign up.", 401)
     login(request, user)
     _begin_session(request, remember=bool(data.get("remember")))
@@ -423,6 +571,99 @@ def logout_view(request):
         UserDevice.objects.filter(session_key=session_key).delete()
     logout(request)
     return JsonResponse({"ok": True})
+
+
+@never_cache
+@require_POST
+def verify_email(request):
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    if _throttled("verify-ip", _client_ip(request), 30, 3600):
+        return _json_error("Too many verification attempts. Try again later.", 429)
+    email = (data.get("email") or "").strip().lower()
+    code = (data.get("code") or "").strip()
+    if not email or not code:
+        return _json_error("Email and code are required.")
+    if len(code) != 6 or not code.isdigit():
+        return _json_error("Enter the 6-digit code from the email.")
+    try:
+        validate_email(email)
+    except ValidationError:
+        return _json_error("Enter a valid email address, like you@example.com.")
+
+    verification = (
+        EmailVerification.objects.filter(user__email=email, verified_at__isnull=True)
+        .select_related("user")
+        .first()
+    )
+    if verification is None:
+        return _json_error("That code is invalid or expired. Request a new one.", 400)
+    if verification.expires_at <= timezone.now():
+        return _json_error("That code has expired. Request a new one.", 400)
+    if verification.attempts >= settings.EMAIL_OTP_MAX_ATTEMPTS:
+        return _json_error("Too many incorrect attempts. Request a new code.", 429)
+
+    with transaction.atomic():
+        verification = (
+            EmailVerification.objects.select_for_update()
+            .select_related("user")
+            .get(pk=verification.pk)
+        )
+        if not check_password(code, verification.code_hash):
+            verification.attempts += 1
+            verification.save(update_fields=["attempts"])
+            remaining = max(0, settings.EMAIL_OTP_MAX_ATTEMPTS - verification.attempts)
+            return _json_error(
+                f"Incorrect code. {remaining} attempt{'s' if remaining != 1 else ''} left.", 400
+            )
+        _verify_account(verification.user)
+    return JsonResponse({"ok": True, "message": "Email verified. You can log in now."})
+
+
+@require_POST
+def verify_email_resend(request):
+    """Send a fresh code without revealing whether the address has an account."""
+    data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    email = (data.get("email") or "").strip().lower()
+    if not email:
+        return _json_error("Email is required.")
+    try:
+        validate_email(email)
+    except ValidationError:
+        return _json_error("Enter a valid email address, like you@example.com.")
+    generic = JsonResponse(
+        {
+            "ok": True,
+            "message": (
+                "If that address still needs verification, a new code is on its way. "
+                "Check your inbox and spam folder."
+            ),
+        }
+    )
+    if _throttled("otp-resend-ip", _client_ip(request), 10, 3600):
+        return generic
+    verification = (
+        EmailVerification.objects.filter(
+            user__email=email, user__is_active=False, verified_at__isnull=True
+        )
+        .select_related("user")
+        .first()
+    )
+    if verification is None:
+        return generic
+    recent = (
+        timezone.now() - verification.created_at
+    ).total_seconds() < settings.EMAIL_OTP_RESEND_SECONDS
+    if recent or _throttled("otp-resend-email", email, 5, 3600):
+        return generic
+    try:
+        _issue_verification(verification.user)
+    except Exception:
+        logger.exception("Verification email resend failed for %s", email)
+    return generic
 
 
 GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -520,23 +761,20 @@ def google_callback(request):
         if User.objects.filter(username__iexact=username).exists():
             username = f"{email.split('@')[0]}-{secrets.token_hex(2)}"
         user = User.objects.create_user(username=username, email=email, password=None, first_name=name)
-        _apply_google_referral(user, saved.get("ref"))
+        _apply_referral(user, saved.get("ref"))
         billing.start_trial(user)
-    elif not user.first_name:
-        user.first_name = name
-        user.save(update_fields=["first_name"])
+    else:
+        if not user.is_active:
+            user = _verify_account(user)
+            if not user.is_active:
+                return _google_error("email is not verified and the account is inactive")
+        if not user.first_name:
+            user.first_name = name
+            user.save(update_fields=["first_name"])
 
     login(request, user)
     _begin_session(request, remember=False)
     return redirect(saved.get("next") or "/index.html")
-
-
-def _apply_google_referral(user, code):
-    if not code:
-        return
-    profile = ReferralProfile.objects.filter(code=code).first()
-    if profile and ReferralProfile.invites_remaining(profile.user) > 0:
-        Referral.objects.create(inviter=profile.user, invitee=user)
 
 
 NEW_RELEASE_LIMIT = 12
@@ -679,6 +917,7 @@ def password_reset_confirm(request):
         return _json_error("This reset link is invalid or has expired.", 400)
     user.set_password(password)
     user.save(update_fields=["password"])
+    _verify_account(user)
     return JsonResponse({"ok": True})
 
 

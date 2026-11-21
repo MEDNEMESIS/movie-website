@@ -19,7 +19,19 @@ from django.test import Client, RequestFactory, TestCase, override_settings
 from django.utils import timezone
 
 from catalog import billing, pesapal
-from catalog.models import CastMember, Movie, MovieDownload, Payment, Plan, Referral, ReferralProfile, Subscription, UserDevice, VJ
+from catalog.models import (
+    CastMember,
+    EmailVerification,
+    Movie,
+    MovieDownload,
+    Payment,
+    Plan,
+    Referral,
+    ReferralProfile,
+    Subscription,
+    UserDevice,
+    VJ,
+)
 
 # Sandbox credentials so the client code takes its happy path; HTTP is always mocked.
 SANDBOX = dict(
@@ -589,8 +601,200 @@ class EmailValidationTests(TestCase):
         self.assertIn("valid email", resp.json()["error"])
 
 
+class EmailSignupValidationTests(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    def signup(self, email):
+        return post_json(
+            self.client,
+            "/api/auth/signup/",
+            {"name": "New Viewer", "email": email, "password": "pw123456"},
+        )
+
+    def test_disposable_domain_is_rejected(self):
+        resp = self.signup("throwaway@mailinator.com")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("Disposable", resp.json()["error"])
+        self.assertFalse(User.objects.filter(email="throwaway@mailinator.com").exists())
+
+    def test_non_deliverable_domain_is_rejected(self):
+        with mock.patch("catalog.email_validation.domain_accepts_mail", return_value=False):
+            resp = self.signup("person@no-mx.example")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("can't receive mail", resp.json()["error"])
+        self.assertFalse(User.objects.filter(email="person@no-mx.example").exists())
+
+    def test_deliverable_domain_is_accepted(self):
+        with mock.patch("catalog.email_validation.domain_accepts_mail", return_value=True):
+            resp = self.signup("person@business.example")
+        self.assertEqual(resp.status_code, 202)
+        self.assertTrue(User.objects.filter(email="person@business.example").exists())
+
+
+@override_settings(EMAIL_DNS_CHECK=False)
+class EmailVerificationTests(TestCase):
+    SIGNUP = "/api/auth/signup/"
+    VERIFY = "/api/auth/verify-email/"
+
+    def setUp(self):
+        cache.clear()
+
+    def signup(self, email="new@example.com", **extra):
+        return post_json(
+            self.client,
+            self.SIGNUP,
+            {"name": "New Viewer", "email": email, "password": "pw123456", **extra},
+        )
+
+    def code_from_last_mail(self):
+        match = re.search(r"code is: (\d{6})", mail.outbox[-1].body)
+        self.assertIsNotNone(match, mail.outbox[-1].body)
+        return match.group(1)
+
+    def verify(self, code=None, email="new@example.com"):
+        return post_json(
+            self.client,
+            self.VERIFY,
+            {"email": email, "code": code or self.code_from_last_mail()},
+        )
+
+    def test_signup_creates_an_inactive_account_and_emails_a_code(self):
+        resp = self.signup()
+        self.assertEqual(resp.status_code, 202)
+        self.assertTrue(resp.json()["requires_verification"])
+        user = User.objects.get(email="new@example.com")
+        self.assertFalse(user.is_active)
+        verification = user.email_verification
+        self.assertTrue(verification.is_pending)
+        code = self.code_from_last_mail()
+        self.assertNotIn(code, verification.code_hash)
+        self.assertFalse(user.subscriptions.exists())
+
+    def test_correct_code_activates_the_account_and_starts_the_trial(self):
+        self.signup()
+        resp = self.verify()
+        self.assertEqual(resp.status_code, 200)
+        user = User.objects.get(email="new@example.com")
+        self.assertTrue(user.is_active)
+        self.assertTrue(user.subscriptions.exists())
+        self.assertIsNotNone(user.email_verification.verified_at)
+
+    def test_login_is_blocked_until_the_email_is_verified(self):
+        self.signup()
+        blocked = post_json(
+            self.client, "/api/auth/login/", {"email": "new@example.com", "password": "pw123456"}
+        )
+        self.assertEqual(blocked.status_code, 403)
+        self.assertTrue(blocked.json()["needs_verification"])
+        self.assertEqual(self.verify().status_code, 200)
+        allowed = post_json(
+            self.client, "/api/auth/login/", {"email": "new@example.com", "password": "pw123456"}
+        )
+        self.assertEqual(allowed.status_code, 200)
+
+    def test_expired_code_does_not_activate_the_account(self):
+        self.signup()
+        code = self.code_from_last_mail()
+        EmailVerification.objects.filter(user__email="new@example.com").update(
+            expires_at=timezone.now() - timedelta(minutes=1)
+        )
+        resp = self.verify(code)
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("expired", resp.json()["error"])
+        self.assertFalse(User.objects.get(email="new@example.com").is_active)
+
+    def test_wrong_code_counts_attempts_and_locks_out(self):
+        self.signup()
+        actual = int(self.code_from_last_mail())
+        wrong = f"{(actual + 1) % 1_000_000:06d}"
+        last = None
+        for _ in range(settings.EMAIL_OTP_MAX_ATTEMPTS):
+            last = self.verify(wrong)
+        self.assertEqual(last.status_code, 400)
+        verification = EmailVerification.objects.get(user__email="new@example.com")
+        self.assertEqual(verification.attempts, settings.EMAIL_OTP_MAX_ATTEMPTS)
+        locked = self.verify(self.code_from_last_mail())
+        self.assertEqual(locked.status_code, 429)
+        self.assertFalse(User.objects.get(email="new@example.com").is_active)
+
+    def test_resubmitting_signup_rotates_the_code(self):
+        self.signup()
+        old_code = self.code_from_last_mail()
+        EmailVerification.objects.filter(user__email="new@example.com").update(
+            created_at=timezone.now() - timedelta(minutes=5)
+        )
+        resp = self.signup()
+        self.assertEqual(resp.status_code, 202)
+        self.assertEqual(User.objects.filter(email="new@example.com").count(), 1)
+        self.assertEqual(EmailVerification.objects.filter(user__email="new@example.com").count(), 1)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(self.verify(old_code).status_code, 400)
+        self.assertEqual(self.verify().status_code, 200)
+
+    def test_immediate_resubmission_does_not_resend_another_email(self):
+        self.signup()
+        resp = self.signup()
+        self.assertEqual(resp.status_code, 202)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_resend_endpoint_sends_a_fresh_code(self):
+        self.signup()
+        EmailVerification.objects.filter(user__email="new@example.com").update(
+            created_at=timezone.now() - timedelta(minutes=5)
+        )
+        resp = post_json(
+            self.client, "/api/auth/verify-email/resend/", {"email": "new@example.com"}
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertEqual(self.verify().status_code, 200)
+
+    def test_resend_endpoint_is_generic_for_unknown_addresses(self):
+        resp = post_json(
+            self.client, "/api/auth/verify-email/resend/", {"email": "nobody@example.com"}
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["ok"])
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_referral_is_recorded_only_after_the_email_is_verified(self):
+        inviter = make_user(email="inviter@example.com")
+        profile = ReferralProfile.for_user(inviter)
+        resp = self.signup(email="friend@example.com", ref=profile.code.lower())
+        self.assertEqual(resp.status_code, 202)
+        self.assertFalse(Referral.objects.filter(invitee__email="friend@example.com").exists())
+        self.assertEqual(self.verify(email="friend@example.com").status_code, 200)
+        self.assertTrue(
+            Referral.objects.filter(inviter=inviter, invitee__email="friend@example.com").exists()
+        )
+
+    def test_password_reset_link_also_verifies_a_pending_signup(self):
+        self.signup()
+        post_json(self.client, "/api/auth/password-reset/", {"email": "new@example.com"})
+        reset_mail = mail.outbox[-1]
+        match = re.search(r"/reset-password\.html\?uid=([^&]+)&token=([^\s]+)", reset_mail.body)
+        self.assertIsNotNone(match, reset_mail.body)
+        resp = post_json(
+            self.client,
+            "/api/auth/password-reset-confirm/",
+            {"uid": match.group(1), "token": match.group(2), "password": "newpw12345"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(User.objects.get(email="new@example.com").is_active)
+
+    @override_settings(EMAIL_SIGNUP_RATE_PER_HOUR=2)
+    def test_signup_is_rate_limited_per_network(self):
+        self.assertEqual(self.signup(email="one@example.com").status_code, 202)
+        self.assertEqual(self.signup(email="two@example.com").status_code, 202)
+        self.assertEqual(self.signup(email="three@example.com").status_code, 429)
+
+
+
+@override_settings(EMAIL_DNS_CHECK=False)
 class SessionLifetimeTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.user = make_user(email="login@example.com")
 
     def login(self, **extra):
@@ -623,17 +827,15 @@ class SessionLifetimeTests(TestCase):
         self.assertEqual(self.login().status_code, 200)
         self.assertTrue(self.client.session.get_expire_at_browser_close())
 
-    def test_signup_starts_a_non_remembered_session(self):
+    def test_signup_does_not_start_a_session_before_verification(self):
         resp = post_json(
             self.client,
             "/api/auth/signup/",
             {"name": "New Viewer", "email": "new@example.com", "password": "pw123456"},
         )
-        self.assertEqual(resp.status_code, 201)
-        session = self.client.session
-        self.assertTrue(session.get_expire_at_browser_close())
-        self.assertFalse(session["fena_remember"])
-        self.assertIn("fena_login_at", session)
+        self.assertEqual(resp.status_code, 202)
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertNotIn("fena_login_at", self.client.session)
 
     def test_idle_session_is_signed_out_with_401(self):
         self.login(remember=False)
@@ -1221,11 +1423,23 @@ class DeviceTests(TestCase):
 # --------------------------------------------------------------------------- #
 # Referrals
 # --------------------------------------------------------------------------- #
+@override_settings(EMAIL_DNS_CHECK=False)
 class ReferralTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.inviter = make_user(email="inviter@example.com")
         self.profile = ReferralProfile.for_user(self.inviter)
         self.plan = make_plan(days=30)
+
+    def _verify_latest_signup(self):
+        message = mail.outbox[-1]
+        match = re.search(r"code is: (\d{6})", message.body)
+        self.assertIsNotNone(match, message.body)
+        return post_json(
+            self.client,
+            "/api/auth/verify-email/",
+            {"email": message.to[0], "code": match.group(1)},
+        )
 
     def _invite(self, number, paid=True):
         invitee = make_user(email=f"invitee{number}@example.com")
@@ -1249,8 +1463,10 @@ class ReferralTests(TestCase):
             "/api/auth/signup/",
             {"name": "Friend", "email": "friend@example.com", "password": "pw123456", "ref": self.profile.code.lower()},
         )
-        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.status_code, 202)
         invitee = User.objects.get(email="friend@example.com")
+        self.assertFalse(Referral.objects.filter(inviter=self.inviter, invitee=invitee).exists())
+        self._verify_latest_signup()
         self.assertTrue(Referral.objects.filter(inviter=self.inviter, invitee=invitee).exists())
 
     def test_signup_with_invalid_code_is_rejected(self):
@@ -1353,7 +1569,8 @@ class ReferralTests(TestCase):
             "/api/auth/signup/",
             {"name": "Friend", "email": "lastinvite@example.com", "password": "pw123456", "ref": self.profile.code},
         )
-        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.status_code, 202)
+        self._verify_latest_signup()
         self.assertEqual(Referral.objects.filter(inviter=self.inviter).count(), 20)
 
     def test_referred_invitee_sees_monthly_discount_offer(self):

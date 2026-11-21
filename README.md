@@ -395,11 +395,62 @@ https://fenatulabe.com/api/bunny/webhook/?secret=<BUNNY_WEBHOOK_SECRET>
 - [ ] TLS active (certbot); HTTP redirects to HTTPS.
 - [ ] Bunny webhook URL updated to `https://<your-domain>/api/bunny/webhook/?secret=…` and tested.
 - [ ] Admin → upload a short video → status climbs to **Ready** → watch page plays it.
+- [ ] SMTP configured (`EMAIL_*`) → a new signup receives the 6-digit verification code and can activate (§15).
 - [ ] If any plan allows downloads: Bunny Stream → Encoding → **MP4 Fallback** on, and plans set under Billing → Plans (§16.8).
 
 ---
 
-## 15. Password reset
+## 15. Email verification and password reset
+
+### Email verification on signup
+
+New accounts are created **inactive** (`is_active=False`) and cannot log in until the address is
+proven with a 6-digit code. Four layers run at signup (`catalog/views.py`, `catalog/email_validation.py`):
+
+1. **Syntax** — `email_validator` normalises the address and rejects malformed input.
+2. **Domain can receive mail** — a DNS **MX** lookup (`dnspython`). NXDOMAIN, no answer and a null
+   MX (`example.com`) are rejected; a resolver outage fails **open** so a DNS hiccup never blocks
+   real users. Toggle with `EMAIL_DNS_CHECK`.
+3. **Disposable addresses** — the domain (or any parent domain) must not be in
+   `catalog/data/disposable_email_domains.txt`, a ~10,400-domain blocklist bundled with the project.
+   Gmail, Outlook, Yahoo and custom business domains are **not** rejected.
+4. **Ownership** — a random 6-digit code is emailed; only entering it activates the account.
+
+Registration flow:
+
+1. `POST /api/auth/signup/` `{name, email, password, ref?}` creates the inactive user and an
+   `EmailVerification` row holding a **hashed** code (`make_password`), `expires_at`
+   (`EMAIL_OTP_MINUTES`, default 10) and an attempt counter. It returns **202** and does **not**
+   sign the visitor in. No trial or referral is granted yet.
+2. The visitor enters the code on `verify-email.html`, which posts
+   `POST /api/auth/verify-email/` `{email, code}`. A correct code activates the account, starts the
+   free trial and, if the signup used an invite code, records the referral.
+3. `POST /api/auth/verify-email/resend/` `{email}` mails a fresh code. It always replies
+   `{"ok": true}` so it can't be used to discover which addresses are registered.
+
+Wrong codes increment `attempts` and the account locks at `EMAIL_OTP_MAX_ATTEMPTS` (default 5).
+Codes expire after `EMAIL_OTP_MINUTES`; resends are limited to one per
+`EMAIL_OTP_RESEND_SECONDS` (default 60) and throttled per IP and per address, and signups are
+throttled to `EMAIL_SIGNUP_RATE_PER_HOUR` (default 10) per network. Signing up again with the same
+email and password while still unverified rotates the code (at most once per minute); the old code
+stops working. Completing a password-reset link also verifies a pending signup, because that link
+also proves mailbox ownership.
+
+Google sign-in skips this step only because Google reports `email_verified=true`; a pending local
+signup with the same address is activated on its first Google login.
+
+With the default console email backend the code is printed in the `runserver` console. In
+production, configure SMTP (below) or nobody can activate an account. Pending/verified rows are
+visible in **Django Admin → Catalog → Email verifications**.
+
+To refresh the disposable-domain blocklist:
+
+```bash
+curl -o catalog/data/disposable_email_domains.txt \
+  https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/master/disposable_email_blocklist.conf
+```
+
+### Password reset
 
 The "Forgot password?" flow emails a signed, single-use reset link.
 
@@ -424,7 +475,7 @@ How it works (`catalog/views.py`):
 `.env` controls the mail backend (`config/settings.py`):
 
 ```dotenv
-# Local dev (default): the link is printed to the Django console/log instead of being sent.
+# Local dev (default): emails (including the signup code) are printed to the console instead of sent.
 EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend
 
 # Production (SMTP), e.g. Gmail/SES/Mailgun:
@@ -436,6 +487,11 @@ EMAIL_HOST_USER=you@your-domain.com
 EMAIL_HOST_PASSWORD=your-smtp-password
 DEFAULT_FROM_EMAIL=Fena Tulabe <no-reply@your-domain.com>
 PASSWORD_RESET_TIMEOUT=3600
+EMAIL_OTP_MINUTES=10
+EMAIL_OTP_MAX_ATTEMPTS=5
+EMAIL_OTP_RESEND_SECONDS=60
+EMAIL_DNS_CHECK=True
+EMAIL_SIGNUP_RATE_PER_HOUR=10
 EMAIL_TIMEOUT=15
 SITE_URL=https://your-domain.com
 ```
@@ -453,7 +509,7 @@ If the SMTP server is unreachable or rejects the credentials, the request still 
 > **On Vercel the console backend is not usable** — the "email" only appears in the function logs.
 > Add `EMAIL_BACKEND`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USE_TLS`, `EMAIL_HOST_USER`,
 > `EMAIL_HOST_PASSWORD` and `DEFAULT_FROM_EMAIL` as Vercel environment variables (same values as
-> `.env`) and redeploy, otherwise users never receive a reset link.
+> `.env`) and redeploy, otherwise users never receive a reset link **or signup verification code**.
 
 #### Brevo quick start (recommended — 300 free emails/day)
 
@@ -704,7 +760,7 @@ CSRF_TRUSTED_ORIGINS=
 # Postgres for Vercel/production (e.g. Neon). Leave empty locally to use SQLite.
 DATABASE_URL=
 
-# --- Email (password reset, README §15) ---
+# --- Email (signup verification + password reset, README §15) ---
 EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend
 EMAIL_HOST=smtp.gmail.com
 EMAIL_PORT=587
@@ -713,6 +769,11 @@ EMAIL_HOST_USER=
 EMAIL_HOST_PASSWORD=
 DEFAULT_FROM_EMAIL='Fena Tulabe <no-reply@fenatulabe.com>'
 PASSWORD_RESET_TIMEOUT=3600
+EMAIL_OTP_MINUTES=10
+EMAIL_OTP_MAX_ATTEMPTS=5
+EMAIL_OTP_RESEND_SECONDS=60
+EMAIL_DNS_CHECK=True
+EMAIL_SIGNUP_RATE_PER_HOUR=10
 
 # --- Bunny Stream (README §3-§5) ---
 BUNNY_LIBRARY_ID=
@@ -742,11 +803,16 @@ SECURE_SSL_REDIRECT=True
 | `ALLOWED_HOSTS` | Yes (production) | `127.0.0.1,localhost` | Comma-separated hostnames, e.g. `fenatulabe.com,www.fenatulabe.com` |
 | `CSRF_TRUSTED_ORIGINS` | Yes (production) | empty | Full origins incl. scheme, e.g. `https://fenatulabe.com` |
 | `DATABASE_URL` | No locally, yes on Vercel | empty → SQLite | Postgres URL (Neon etc.). When set, Postgres replaces SQLite |
-| `EMAIL_BACKEND` | No | console backend | Local dev prints reset links to the terminal |
+| `EMAIL_BACKEND` | No | console backend | Local dev prints emails (reset link, signup code) to the terminal |
 | `EMAIL_HOST` / `EMAIL_PORT` / `EMAIL_USE_TLS` | No | `localhost` / `587` / `True` | SMTP server for real password-reset emails |
 | `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | No | empty | SMTP credentials (use an app password, not your login) |
 | `DEFAULT_FROM_EMAIL` | No | `Fena Tulabe <no-reply@fenatulabe.demo>` | Sender address on outgoing mail |
 | `PASSWORD_RESET_TIMEOUT` | No | `3600` | Reset-link lifetime in seconds |
+| `EMAIL_OTP_MINUTES` | No | `10` | Signup verification-code lifetime; accounts stay inactive (and get no trial) until the code is entered |
+| `EMAIL_OTP_MAX_ATTEMPTS` | No | `5` | Wrong codes allowed per code before the account locks until a resend |
+| `EMAIL_OTP_RESEND_SECONDS` | No | `60` | Minimum seconds between code emails for the same pending account |
+| `EMAIL_DNS_CHECK` | No | `True` | Reject signup domains whose MX lookup fails; resolver outages still fail open |
+| `EMAIL_SIGNUP_RATE_PER_HOUR` | No | `10` | Signup attempts allowed per IP per hour |
 | `SESSION_IDLE_MINUTES` | No | `20` | Minutes of inactivity before a sign-in without "Remember me" ends. While the video is playing the idle clock is paused; pausing/leaving the player resumes it |
 | `SESSION_ABSOLUTE_DAYS` | No | `7` | Longest a non-remembered sign-in can last, even with constant activity (also applies while watching) |
 | `SESSION_REMEMBER_DAYS` | No | `30` | How long a "Remember me" sign-in lasts (no idle timeout) |

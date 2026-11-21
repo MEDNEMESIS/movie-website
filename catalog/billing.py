@@ -8,7 +8,7 @@ from .models import Payment, Subscription
 
 
 def start_trial(user):
-    """One free trial per account, granted at signup. Never re-granted after it lapses."""
+    """One free trial per account, granted once the email is verified. Never re-granted after it lapses."""
     days = settings.TRIAL_DAYS
     if days <= 0 or user.subscriptions.exists():
         return None
