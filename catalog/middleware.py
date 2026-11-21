@@ -1,20 +1,38 @@
 import logging
 import time
 from datetime import timedelta
+from urllib.parse import quote
 
 from django.conf import settings
+from django.contrib.auth import logout
 from django.contrib.sessions.backends.base import UpdateError
 from django.contrib.sessions.exceptions import SessionInterrupted
 from django.contrib.sessions.middleware import SessionMiddleware
 from django.contrib.sessions.models import Session
 from django.db import DatabaseError
+from django.http import JsonResponse
+from django.shortcuts import redirect
 from django.utils import timezone
-from django.utils.cache import patch_vary_headers
+from django.utils.cache import add_never_cache_headers, patch_vary_headers
 from django.utils.http import http_date
 
 from .models import UserDevice
 
 ADMIN_SESSION_COOKIE = "admin_sessionid"
+
+# These endpoints must keep working even when the current session has timed out:
+# they are how a visitor signs in again (or resets a forgotten password).
+SESSION_EXEMPT_PATHS = {
+    "/api/auth/login/",
+    "/api/auth/signup/",
+    "/api/auth/logout/",
+    "/api/auth/google/",
+    "/api/auth/google/callback/",
+    "/api/auth/password-reset/",
+    "/api/auth/password-reset-confirm/",
+    "/admin/login/",
+    "/admin/logout/",
+}
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +129,79 @@ class SplitAdminSessionMiddleware(SessionMiddleware):
         if need_vary_cookie:
             patch_vary_headers(response, ("Cookie",))
         return response
+
+
+class SessionIdleTimeoutMiddleware:
+    """End sign-ins that have been idle for too long.
+
+    A site session without "remember me" expires after 20 minutes without a
+    request (the player sends a heartbeat while watching) and is capped at 7
+    days. Remember-me sessions skip the idle clock but still end after 30 days.
+    Staff sessions in /admin/ expire after 15 minutes of inactivity.
+
+    The idle clock is stored in the session and refreshed at most once a minute,
+    so ordinary browsing does not write to the database on every API call.
+    """
+
+    TOUCH_SECONDS = 60
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        user = getattr(request, "user", None)
+        session = getattr(request, "session", None)
+        if (
+            not user
+            or not user.is_authenticated
+            or session is None
+            or request.path in SESSION_EXEMPT_PATHS
+            or request.path.startswith(("/static/", "/media/"))
+        ):
+            return self.get_response(request)
+
+        is_admin = (
+            getattr(request, "session_cookie_name", "") == ADMIN_SESSION_COOKIE
+            or request.path.startswith("/admin")
+        )
+        now = time.time()
+        login_at = self._number(session.get("fena_login_at")) or now
+        if "fena_login_at" not in session:
+            session["fena_login_at"] = login_at
+        remember = bool(session.get("fena_remember"))
+        last_seen = self._number(session.get("fena_last_seen")) or now
+
+        capped_days = settings.SESSION_REMEMBER_DAYS if remember else settings.SESSION_ABSOLUTE_DAYS
+        expired = now - login_at > capped_days * 86400
+        idle_minutes = settings.ADMIN_SESSION_IDLE_MINUTES if is_admin else settings.SESSION_IDLE_MINUTES
+        if is_admin or not remember:
+            expired = expired or now - last_seen > idle_minutes * 60
+
+        if expired:
+            logout(request)
+            if request.path.startswith("/api/"):
+                response = JsonResponse(
+                    {
+                        "error": "Your session ended after a period without activity. Sign in to continue.",
+                        "expired": True,
+                    },
+                    status=401,
+                )
+                add_never_cache_headers(response)
+                return response
+            target = "/admin/login/" if is_admin else "/login.html"
+            return redirect(f"{target}?expired=1&next={quote(request.get_full_path(), safe='')}")
+
+        if now - last_seen > self.TOUCH_SECONDS:
+            session["fena_last_seen"] = now
+        return self.get_response(request)
+
+    @staticmethod
+    def _number(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
 
 
 def enforce_device_limit(user, current_key):

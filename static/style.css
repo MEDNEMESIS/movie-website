@@ -1446,7 +1446,8 @@ body.light-mode .footer-top-btn {
 }
 
 .form-error,
-.form-success {
+.form-success,
+.form-notice {
   display: none;
   margin: 8px 0;
   padding: 10px;
@@ -1462,6 +1463,17 @@ body.light-mode .footer-top-btn {
 .form-success {
   background: #163016;
   color: #b8f5b8;
+}
+
+.form-notice {
+  background: #3a2c12;
+  color: #ffe1a1;
+}
+
+body.light-mode .form-notice {
+  background: #fff5dc;
+  color: #7a5300;
+  border: 1px solid #f0d79a;
 }
 
 .details-hero {
@@ -4031,10 +4043,21 @@ body.light-mode .landing-final {
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
-.fena-player.show-controls .fena-controls,
-.fena-player:focus-within .fena-controls {
+.fena-player.show-controls .fena-controls {
   opacity: 1;
   transform: none;
+}
+
+/* Keyboard visitors keep the bar in view; pointer focus shouldn't pin it. */
+.fena-player:has(:focus-visible) .fena-controls {
+  opacity: 1;
+  transform: none;
+}
+
+/* Watching with the controls away should not leave a mouse pointer on screen. */
+.fena-player.is-playing:not(.show-controls),
+.fena-player.is-playing:not(.show-controls) video {
+  cursor: none;
 }
 
 .fena-seek-wrap {
@@ -4185,6 +4208,40 @@ body.light-mode .landing-final {
 
 .fena-error p {
   margin: 0;
+}
+
+.fena-session {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 20px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.86);
+  color: #eee;
+}
+
+.fena-session[hidden] {
+  display: none;
+}
+
+.fena-session i {
+  font-size: 32px;
+  color: #f0b429;
+}
+
+.fena-session p {
+  margin: 0;
+  max-width: 320px;
+}
+
+.fena-player.has-session-ended .fena-controls,
+.fena-player.has-session-ended .fena-big-play {
+  display: none;
 }
 
 .fena-embed-fs {

@@ -20,6 +20,24 @@ function qs(name) {
   return new URLSearchParams(location.search).get(name);
 }
 
+// Only follow a ?next= destination that stays on this site.
+function safeNext(fallback = "index.html") {
+  const next = qs("next");
+  if (!next) return fallback;
+  try {
+    const url = new URL(next, location.href);
+    return url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : fallback;
+  } catch (error) {
+    return fallback;
+  }
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function validEmail(value) {
+  return EMAIL_RE.test(String(value || "").trim());
+}
+
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => {
     switch (ch) {
@@ -164,8 +182,29 @@ function csrfToken() {
   return match ? decodeURIComponent(match[1]) : "";
 }
 
+const PROTECTED_PAGES = new Set([
+  "watch",
+  "watchlist",
+  "profile",
+  "plans",
+  "payment-return",
+  "become-a-vj",
+]);
+
+let expiredHandled = false;
+
+function handleExpiredSession() {
+  if (expiredHandled) return;
+  expiredHandled = true;
+  SESSION = null;
+  const page = document.body ? document.body.dataset.page || "" : "";
+  if (!PROTECTED_PAGES.has(page)) return;
+  const next = location.pathname.split("/").pop() + location.search;
+  location.replace(`login.html?expired=1&next=${encodeURIComponent(next)}`);
+}
+
 async function apiFetch(path, options = {}) {
-  return fetch(`${API_BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     credentials: "same-origin",
     ...options,
     headers: {
@@ -174,12 +213,25 @@ async function apiFetch(path, options = {}) {
       ...(options.headers || {}),
     },
   });
+  if (res.status === 401) {
+    const data = await res.clone().json().catch(() => null);
+    if (data && data.expired) handleExpiredSession();
+  }
+  return res;
 }
 
 async function fetchSession() {
   try {
     const res = await fetch(`${API_BASE}/auth/me/`, { credentials: "same-origin", cache: "no-store" });
-    if (!res.ok || !(res.headers.get("content-type") || "").includes("application/json")) {
+    if (!res.ok) {
+      if (res.status === 401) {
+        const data = await res.json().catch(() => null);
+        if (data && data.expired) handleExpiredSession();
+      }
+      SESSION = null;
+      return;
+    }
+    if (!(res.headers.get("content-type") || "").includes("application/json")) {
       SESSION = null;
       return;
     }
@@ -796,7 +848,9 @@ function bindCarousels() {
 
 function requireAuth(redirect = "login.html") {
   if (!getSession()) {
-    location.href = `${redirect}?next=${encodeURIComponent(location.pathname.split("/").pop() + location.search)}`;
+    if (!expiredHandled) {
+      location.href = `${redirect}?next=${encodeURIComponent(location.pathname.split("/").pop() + location.search)}`;
+    }
     return null;
   }
   return getSession();
@@ -806,7 +860,7 @@ function showMessage(id, text, type) {
   const el = document.getElementById(id);
   if (!el) return;
   el.style.display = "block";
-  el.className = type === "success" ? "form-success" : "form-error";
+  el.className = type === "success" ? "form-success" : type === "notice" ? "form-notice" : "form-error";
   el.textContent = text;
 }
 
@@ -1863,7 +1917,13 @@ async function renderPaymentReturn() {
 }
 
 function bindAuthForms() {
-  if (qs("error") === "google") {
+  if (qs("expired") === "1") {
+    showMessage(
+      "authMsg",
+      "You were signed out after a period without activity. Log in to continue where you left off.",
+      "notice",
+    );
+  } else if (qs("error") === "google") {
     showMessage(
       "authMsg",
       "Google sign-in could not be completed. Please try again or use your email and password.",
@@ -1873,11 +1933,24 @@ function bindAuthForms() {
   if (login) {
     login.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const emailInput = document.getElementById("email");
+      const passwordInput = document.getElementById("password");
+      const email = emailInput.value.trim();
+      if (!validEmail(email)) {
+        showMessage("authMsg", "Enter a valid email address, like you@example.com.");
+        emailInput.focus();
+        return;
+      }
+      if (!passwordInput.value) {
+        showMessage("authMsg", "Enter your password.");
+        passwordInput.focus();
+        return;
+      }
       const res = await apiFetch("/auth/login/", {
         method: "POST",
         body: JSON.stringify({
-          email: document.getElementById("email").value.trim(),
-          password: document.getElementById("password").value,
+          email,
+          password: passwordInput.value,
           remember: document.getElementById("remember").checked,
         }),
       });
@@ -1887,7 +1960,7 @@ function bindAuthForms() {
         return;
       }
       SESSION = data;
-      location.replace(qs("next") || "index.html");
+      location.replace(safeNext());
     });
   }
 
@@ -1897,8 +1970,22 @@ function bindAuthForms() {
     if (refInput) refInput.value = qs("ref") || "";
     signup.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const nameInput = document.getElementById("name");
+      const emailInput = document.getElementById("email");
+      const name = nameInput.value.trim();
+      const email = emailInput.value.trim();
       const password = document.getElementById("password").value;
       const confirm = document.getElementById("confirm").value;
+      if (!name) {
+        showMessage("authMsg", "Enter your full name.");
+        nameInput.focus();
+        return;
+      }
+      if (!validEmail(email)) {
+        showMessage("authMsg", "Enter a valid email address, like you@example.com.");
+        emailInput.focus();
+        return;
+      }
       if (password.length < 6) {
         showMessage("authMsg", "Password must be at least 6 characters.");
         return;
@@ -1910,9 +1997,9 @@ function bindAuthForms() {
       const res = await apiFetch("/auth/signup/", {
         method: "POST",
         body: JSON.stringify({
-          name: document.getElementById("name").value.trim(),
-          email: document.getElementById("email").value.trim(),
-          ref: document.getElementById("ref") ? document.getElementById("ref").value.trim() : "",
+          name,
+          email,
+          ref: refInput ? refInput.value.trim() : "",
           password,
         }),
       });

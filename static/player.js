@@ -18,6 +18,11 @@
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
+  const csrfCookie = () => {
+    const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]*)/);
+    return match ? decodeURIComponent(match[1]) : "";
+  };
+
   const formatTime = (seconds) => {
     if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
     const two = (n) => String(n).padStart(2, "0");
@@ -175,6 +180,11 @@
           <p>The stream did not start.</p>
           <a class="btn btn-sm" data-embed-link href="${esc(movie.embed_url || "#")}" target="_blank" rel="noopener">Open in Bunny player</a>
         </div>
+        <div class="fena-session" hidden>
+          <i class="fas fa-clock"></i>
+          <p>Your session ended after a period without activity.</p>
+          <a class="btn btn-sm" data-session-login href="login.html">Sign in to continue</a>
+        </div>
         <div class="fena-controls">
           <div class="fena-seek-wrap">
             <div class="fena-seek"><span class="fena-buffer"></span><span class="fena-played"></span></div>
@@ -219,9 +229,13 @@
     const pipBtn = shell.querySelector(".fena-pip");
     const spinner = shell.querySelector(".fena-spinner");
     const errorBox = shell.querySelector(".fena-error");
+    const sessionBox = shell.querySelector(".fena-session");
+    const sessionLogin = shell.querySelector("[data-session-login]");
     const embedLink = shell.querySelector("[data-embed-link]");
     let attached = false;
     let hideTimer = null;
+    let heartbeat = null;
+    let lastTouch = 0;
 
     if (!embed) embedLink.hidden = true;
     shell.classList.add("show-controls");
@@ -234,11 +248,58 @@
       });
 
     const showControls = () => {
+      if (sessionBox && !sessionBox.hidden) return;
       shell.classList.add("show-controls");
       clearTimeout(hideTimer);
       if (!video.paused) {
         hideTimer = setTimeout(() => shell.classList.remove("show-controls"), 2600);
       }
+    };
+
+    const stopHeartbeat = () => {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    };
+
+    const expirePlayback = () => {
+      stopHeartbeat();
+      video.pause();
+      const next = location.pathname.split("/").pop() + location.search;
+      if (sessionLogin) sessionLogin.href = `login.html?expired=1&next=${encodeURIComponent(next)}`;
+      if (sessionBox) sessionBox.hidden = false;
+      shell.classList.add("has-session-ended");
+      shell.classList.remove("show-controls");
+    };
+
+    const touchSession = async () => {
+      if (video.paused || video.ended || document.hidden) return;
+      if (Date.now() - lastTouch < 60 * 1000) return;
+      lastTouch = Date.now();
+      try {
+        const res = await fetch("/api/auth/session/touch/", {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json", "X-CSRFToken": csrfCookie() },
+          body: "{}",
+        });
+        if (res.redirected) {
+          expirePlayback();
+          return;
+        }
+        if (res.status === 401) {
+          const data = await res.json().catch(() => null);
+          if (data && data.expired) expirePlayback();
+        }
+      } catch (error) {
+        // A dropped connection should not stop the video.
+      }
+    };
+
+    const startHeartbeat = () => {
+      stopHeartbeat();
+      touchSession();
+      heartbeat = setInterval(touchSession, 60 * 1000);
     };
 
     const showSpinner = (show) => {
@@ -303,8 +364,19 @@
     };
 
     playButtons.forEach((btn) => btn.addEventListener("click", togglePlay));
+    // On a phone the first tap on a hidden control bar only reveals it; a tap
+    // on the visible bar then pauses or resumes. Mouse clicks keep toggling.
+    const touchFirst = window.matchMedia("(hover: none)").matches;
+    let controlsWereHidden = false;
+    video.addEventListener("pointerdown", () => {
+      controlsWereHidden = !shell.classList.contains("show-controls");
+    });
     // A double-tap on phones is also a double click, so it lands here as well.
     video.addEventListener("click", () => {
+      if (touchFirst && controlsWereHidden && !video.paused) {
+        showControls();
+        return;
+      }
       togglePlay();
       showControls();
     });
@@ -314,12 +386,25 @@
       shell.classList.add("is-playing");
       setPlayIcon(false);
       showControls();
+      startHeartbeat();
     });
     video.addEventListener("pause", () => {
       shell.classList.remove("is-playing");
       setPlayIcon(true);
       clearTimeout(hideTimer);
-      shell.classList.add("show-controls");
+      showControls();
+      stopHeartbeat();
+    });
+    video.addEventListener("ended", () => {
+      stopHeartbeat();
+      shell.classList.remove("is-playing");
+      setPlayIcon(true);
+      showControls();
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopHeartbeat();
+      else if (!video.paused && !video.ended) startHeartbeat();
     });
     video.addEventListener("waiting", () => showSpinner(true));
     video.addEventListener("playing", () => showSpinner(false));
@@ -418,6 +503,15 @@
     ["pointermove", "pointerdown", "touchstart"].forEach((name) =>
       shell.addEventListener(name, showControls, { passive: true })
     );
+    // With a mouse, leaving the video while it plays puts the controls away.
+    shell.addEventListener("pointerleave", () => {
+      if (!video.paused && !video.ended) shell.classList.remove("show-controls");
+    });
+    // Drop focus after a pointer click so the control bar cannot stay pinned open.
+    shell.addEventListener("pointerup", (event) => {
+      const control = event.target.closest("button, input");
+      if (control) control.blur();
+    });
   }
 
   window.FenaPlayer = { markup, mount };

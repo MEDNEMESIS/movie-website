@@ -16,7 +16,7 @@
         {% include "partials/google-button.html" with next="index.html" ref=request.GET.ref %}
         <div class="oauth-divider"><span>or</span></div>
         {% endif %}
-        <form id="signupForm">
+        <form id="signupForm" novalidate>
             <div class="form-row">
                 <label for="name">Full name</label>
                 <input id="name" required placeholder="Your name">

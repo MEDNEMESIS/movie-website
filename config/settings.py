@@ -41,6 +41,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "catalog.middleware.SplitAdminSessionMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "catalog.middleware.SessionIdleTimeoutMiddleware",
     "catalog.middleware.DeviceSessionMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -105,8 +106,14 @@ LOGIN_URL = "/login.html"
 # reuse the host of the incoming request. Example: https://fenatulabe.com
 SITE_URL = os.getenv("SITE_URL", "").strip().rstrip("/")
 
-# Site logins stay signed in until the user clicks Sign out (cookie lifetime cap).
-SESSION_LIFETIME_DAYS = int(os.getenv("SESSION_LIFETIME_DAYS", "365"))
+# Session timeouts. Without "remember me" a sign-in ends after 20 minutes with
+# no requests (the player sends a heartbeat while watching) and never lasts more
+# than 7 days. "Remember me" lasts 30 days. Staff /admin/ sessions idle out
+# after 15 minutes. Override with the matching environment variables.
+SESSION_IDLE_MINUTES = int(os.getenv("SESSION_IDLE_MINUTES", "20"))
+SESSION_ABSOLUTE_DAYS = int(os.getenv("SESSION_ABSOLUTE_DAYS", "7"))
+SESSION_REMEMBER_DAYS = int(os.getenv("SESSION_REMEMBER_DAYS", "30"))
+ADMIN_SESSION_IDLE_MINUTES = int(os.getenv("ADMIN_SESSION_IDLE_MINUTES", "15"))
 
 # How many devices may stay signed in to one account at the same time. A new
 # sign-in beyond the limit ends the session that has been unused the longest.

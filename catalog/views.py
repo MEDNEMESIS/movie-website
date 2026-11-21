@@ -13,7 +13,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.contrib.sessions.models import Session
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
-from django.core.validators import URLValidator
+from django.core.validators import URLValidator, validate_email
 from django.db.models import Count, Q
 from django.http import JsonResponse
 from django.shortcuts import redirect
@@ -52,6 +52,22 @@ def _paywall():
         {"error": "Your Fena Tulabe access has ended. Pick a plan to keep watching.", "paywall": True},
         status=403,
     )
+
+
+def _begin_session(request, remember):
+    """Stamp a fresh sign-in for SessionIdleTimeoutMiddleware.
+
+    The session itself keeps Django's rolling expiry; fena_login_at is the fixed
+    anchor the middleware uses to enforce the overall lifetime cap.
+    """
+    now = timezone.now().timestamp()
+    request.session["fena_login_at"] = now
+    request.session["fena_last_seen"] = now
+    request.session["fena_remember"] = bool(remember)
+    if remember:
+        request.session.set_expiry(settings.SESSION_REMEMBER_DAYS * 24 * 60 * 60)
+    else:
+        request.session.set_expiry(0)
 
 
 def _strip_stream(payload, request):
@@ -271,6 +287,14 @@ def me(request):
     return JsonResponse({"user": _me(request.user)})
 
 
+@never_cache
+@login_required
+@require_http_methods(["POST"])
+def session_touch(request):
+    """Heartbeat from the player: watching counts as activity."""
+    return JsonResponse({"ok": True})
+
+
 @require_http_methods(["POST"])
 def signup(request):
     data = _json_body(request)
@@ -281,6 +305,10 @@ def signup(request):
     password = data.get("password") or ""
     if not name or not email:
         return _json_error("Name and email are required.")
+    try:
+        validate_email(email)
+    except ValidationError:
+        return _json_error("Enter a valid email address, like you@example.com.")
     if len(password) < 6:
         return _json_error("Password must be at least 6 characters.")
     if User.objects.filter(email=email).exists():
@@ -301,7 +329,7 @@ def signup(request):
         Referral.objects.create(inviter=referral_profile.user, invitee=user)
     billing.start_trial(user)
     login(request, user)
-    request.session.set_expiry(settings.SESSION_LIFETIME_DAYS * 24 * 60 * 60)
+    _begin_session(request, remember=False)
     return JsonResponse(_me(user), status=201)
 
 
@@ -311,16 +339,15 @@ def login_view(request):
     if data is None:
         return _json_error("Invalid JSON.")
     email = (data.get("email") or "").strip().lower()
+    try:
+        validate_email(email)
+    except ValidationError:
+        return _json_error("Enter a valid email address, like you@example.com.")
     user = authenticate(request, username=email, password=data.get("password") or "")
     if user is None:
         return _json_error("No matching Fena Tulabe account. Check your details or sign up.", 401)
     login(request, user)
-    # Remember me keeps the session for SESSION_LIFETIME_DAYS; otherwise the
-    # cookie dies when the browser closes.
-    if data.get("remember"):
-        request.session.set_expiry(settings.SESSION_LIFETIME_DAYS * 24 * 60 * 60)
-    else:
-        request.session.set_expiry(0)
+    _begin_session(request, remember=bool(data.get("remember")))
     return JsonResponse(_me(user))
 
 
@@ -435,7 +462,7 @@ def google_callback(request):
         user.save(update_fields=["first_name"])
 
     login(request, user)
-    request.session.set_expiry(settings.SESSION_LIFETIME_DAYS * 24 * 60 * 60)
+    _begin_session(request, remember=False)
     return redirect(saved.get("next") or "/index.html")
 
 

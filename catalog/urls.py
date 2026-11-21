@@ -17,6 +17,7 @@ urlpatterns = [
     path("auth/signup/", views.signup, name="auth-signup"),
     path("auth/login/", views.login_view, name="auth-login"),
     path("auth/logout/", views.logout_view, name="auth-logout"),
+    path("auth/session/touch/", views.session_touch, name="auth-session-touch"),
     path("auth/google/", views.google_login, name="google-login"),
     path("auth/google/callback/", views.google_callback, name="google-callback"),
     path("auth/devices/", views.device_list, name="device-list"),

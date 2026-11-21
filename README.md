@@ -706,7 +706,10 @@ SECURE_SSL_REDIRECT=True
 | `EMAIL_HOST_USER` / `EMAIL_HOST_PASSWORD` | No | empty | SMTP credentials (use an app password, not your login) |
 | `DEFAULT_FROM_EMAIL` | No | `Fena Tulabe <no-reply@fenatulabe.demo>` | Sender address on outgoing mail |
 | `PASSWORD_RESET_TIMEOUT` | No | `3600` | Reset-link lifetime in seconds |
-| `SESSION_LIFETIME_DAYS` | No | `365` | How long a "Remember me" login lasts; without it the session ends when the browser closes |
+| `SESSION_IDLE_MINUTES` | No | `20` | Minutes of inactivity before a sign-in without "Remember me" ends. Playback sends a heartbeat, so watching counts as activity |
+| `SESSION_ABSOLUTE_DAYS` | No | `7` | Longest a non-remembered sign-in can last, even with constant activity |
+| `SESSION_REMEMBER_DAYS` | No | `30` | How long a "Remember me" sign-in lasts (no idle timeout) |
+| `ADMIN_SESSION_IDLE_MINUTES` | No | `15` | Minutes of inactivity before a staff `/admin/` session is signed out |
 | `MAX_SIGNED_IN_DEVICES` | No | `5` | Devices that can stay signed in to one account at once; a new sign-in beyond the limit ends the least recently used session |
 | `EMAIL_TIMEOUT` | No | `15` | Seconds to wait on SMTP before giving up (keeps serverless requests fast) |
 | `SITE_URL` | No | empty | Base URL in emailed reset links, e.g. `https://fenatulabe.com`. Empty = use the request's host |

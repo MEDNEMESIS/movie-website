@@ -565,6 +565,27 @@ class SessionViewTests(TestCase):
         self.assertIn("no-store", resp["Cache-Control"])
 
 
+class EmailValidationTests(TestCase):
+    def test_signup_rejects_a_malformed_email(self):
+        resp = post_json(
+            self.client,
+            "/api/auth/signup/",
+            {"name": "A", "email": "not-an-email", "password": "pw123456"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("valid email", resp.json()["error"])
+        self.assertFalse(User.objects.filter(first_name="A").exists())
+
+    def test_login_rejects_a_malformed_email(self):
+        resp = post_json(
+            self.client,
+            "/api/auth/login/",
+            {"email": "abc@gmail", "password": "pw123456"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("valid email", resp.json()["error"])
+
+
 class SessionLifetimeTests(TestCase):
     def setUp(self):
         self.user = make_user(email="login@example.com")
@@ -576,11 +597,19 @@ class SessionLifetimeTests(TestCase):
             {"email": "login@example.com", "password": "pw123456", **extra},
         )
 
+    def age_session(self, *, days=0, idle_minutes=0, remember=False):
+        session = self.client.session
+        now = timezone.now().timestamp()
+        session["fena_login_at"] = now - days * 86400
+        session["fena_last_seen"] = now - idle_minutes * 60
+        session["fena_remember"] = remember
+        session.save()
+
     def test_remember_me_keeps_the_session(self):
         self.assertEqual(self.login(remember=True).status_code, 200)
         session = self.client.session
         self.assertFalse(session.get_expire_at_browser_close())
-        self.assertAlmostEqual(session.get_expiry_age(), 365 * 24 * 60 * 60, delta=60)
+        self.assertAlmostEqual(session.get_expiry_age(), settings.SESSION_REMEMBER_DAYS * 86400, delta=60)
         self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
 
     def test_without_remember_me_session_dies_with_browser(self):
@@ -591,7 +620,7 @@ class SessionLifetimeTests(TestCase):
         self.assertEqual(self.login().status_code, 200)
         self.assertTrue(self.client.session.get_expire_at_browser_close())
 
-    def test_signup_also_persists_the_session(self):
+    def test_signup_starts_a_non_remembered_session(self):
         resp = post_json(
             self.client,
             "/api/auth/signup/",
@@ -599,8 +628,52 @@ class SessionLifetimeTests(TestCase):
         )
         self.assertEqual(resp.status_code, 201)
         session = self.client.session
-        self.assertFalse(session.get_expire_at_browser_close())
-        self.assertAlmostEqual(session.get_expiry_age(), 365 * 24 * 60 * 60, delta=60)
+        self.assertTrue(session.get_expire_at_browser_close())
+        self.assertFalse(session["fena_remember"])
+        self.assertIn("fena_login_at", session)
+
+    def test_idle_session_is_signed_out_with_401(self):
+        self.login(remember=False)
+        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES + 1)
+        resp = self.client.get("/api/auth/me/")
+        self.assertEqual(resp.status_code, 401)
+        self.assertTrue(resp.json()["expired"])
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_expired_page_redirects_to_login_with_next(self):
+        self.login(remember=False)
+        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES + 1)
+        resp = self.client.get("/watch.html?id=blue-hour")
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("/login.html?expired=1&next=", resp["Location"])
+        self.assertIn("%2Fwatch.html", resp["Location"])
+
+    def test_session_within_idle_window_stays_signed_in(self):
+        self.login(remember=False)
+        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES - 1)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+
+    def test_remembered_session_ignores_the_idle_clock(self):
+        self.login(remember=True)
+        self.age_session(days=1, idle_minutes=settings.SESSION_IDLE_MINUTES + 60, remember=True)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+
+    def test_non_remembered_session_hits_the_absolute_cap(self):
+        self.login(remember=False)
+        self.age_session(days=settings.SESSION_ABSOLUTE_DAYS + 1)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
+
+    def test_remembered_session_hits_its_absolute_cap(self):
+        self.login(remember=True)
+        self.age_session(days=settings.SESSION_REMEMBER_DAYS + 1, remember=True)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
+
+    def test_heartbeat_refreshes_the_idle_clock(self):
+        self.login(remember=False)
+        self.age_session(idle_minutes=5)
+        self.assertEqual(self.client.post("/api/auth/session/touch/").status_code, 200)
+        refreshed = self.client.session["fena_last_seen"]
+        self.assertGreater(refreshed, timezone.now().timestamp() - 30)
 
 
 class PaywallTests(TestCase):
