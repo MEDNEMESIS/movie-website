@@ -63,7 +63,7 @@
             </span>
         </div>
         <div class="form-check mb-3">
-            <input class="form-check-input" type="checkbox" name="remember_me" id="id_remember_me" value="1">
+            <input class="form-check-input" type="checkbox" name="remember_me" id="id_remember_me" value="1"{% if request.GET.reauth == '1' and request.session.admin_reauth_remember %} checked{% endif %}>
             <label class="form-check-label" for="id_remember_me">
                 Keep me signed in on this browser for 30 days
             </label>

@@ -504,11 +504,9 @@ in `config/urls.py`), so links are single-use and expire with `PASSWORD_RESET_TI
   page always shows the same generic "check your inbox" answer.
 * The email subject is "Reset your Fena Tulabe admin password" and the link uses `SITE_URL` when
   set (otherwise the request host), like the site flow.
-* Saving a new password redirects to `/admin/login/?reset=1`, which shows a success notice. The
-  password-change signal revokes all remember-me tokens for the account, so remembered admin
-  browsers must sign in again.
-* The reset pages are exempt from the remember-me middleware, so a browser that still holds an
-  old `admin_remember_me` cookie can complete a reset instead of being bounced to the login form.
+* Saving a new password redirects to `/admin/login/?reset=1`, which shows a success notice.
+  Changing the password invalidates the account's existing site and admin sessions on their next use;
+  those browsers must sign in again.
 
 ### Viewing the live site
 
@@ -519,40 +517,27 @@ account.
 
 ### Sessions and "Remember me"
 
-Signing in always issues a **browser-session cookie** (`sessionid`): no `Max-Age`, ended by the
-browser, after 30 minutes without a request, or 12 hours at most. Ticking **Remember me** adds a
-second cookie whose only job is to start a fresh short session after the browser closes:
+Site and admin sign-ins use separate native Django session cookies, so signing out of one does
+not sign out of the other. **Remember me** is unchecked by default, including for Google sign-in.
 
 | | Remember me unchecked | Remember me checked |
 |---|---|---|
-| Cookies | `sessionid` | `sessionid` + `remember_me` (site) or `admin_remember_me` (admin) |
-| Session lifetime | browser close, 30 min idle, 12 h cap | same short session; the remember cookie lasts 30 days |
-| Trust level | password | restored sessions are low-trust until the password is re-entered |
+| Cookie | Browser-session cookie | Persistent session cookie |
+| Server timeout | 20 minutes of inactivity, sliding with activity | 30 days of inactivity, sliding with activity |
 
-The remember cookie is `selector.validator` (`catalog/remember.py`). Only a SHA-256 digest of the
-validator is stored in `RememberToken`, never the value itself. Every restore rotates the
-validator; the previous digest stays valid for two minutes so parallel tab loads do not count as
-reuse. A valid selector with an unknown validator revokes every remember token for that account,
-which is the theft-detection signal. Logging out, changing the password, changing the email, or
-revoking a device deletes the matching tokens.
+A browser-session cookie normally ends when the browser closes, but browsers with session restore
+may preserve it. The server's 20-minute inactivity timeout still applies. Active player heartbeats
+count as activity and extend the applicable sliding timeout.
 
-The site and the admin have separate remember cookies, so logging out of one does not end the
-other. Requests made from a restored session are marked `fena_auth_level = "remember"`:
+For remembered sessions, sensitive actions require password confirmation when the last password
+confirmation is more than 20 minutes old. Site actions such as profile updates, checkout and device
+revocation prompt for the password via `POST /api/auth/reauth/` and retry. Admin sensitive actions
+redirect to the admin login for reauthentication; the previous remember choice is retained.
+Changing a password invalidates existing site and admin sessions on their next use.
 
-* `POST /api/profile/`, `POST /api/billing/checkout/` and `POST /api/auth/devices/<id>/revoke/`
-  reply `403 {"reauth": true}`; the page shows a **Confirm your password** dialog, posts it to
-  `POST /api/auth/reauth/` `{password}`, and retries. Reauth is rate-limited per IP and account.
-* Any unsafe request under `/admin/` from a restored admin session (except the login and logout
-  views) is signed out and redirected to `/admin/login/?reauth=1&next=…`, so staff must enter
-  their password again before saving anything. Admin logouts and password changes revoke the
-  `admin_remember_me` token.
-
-To force every remembered browser to sign in again after an incident, delete that account's
-`RememberToken` rows in the shell:
-
-```python
-python manage.py shell -c "from catalog.models import RememberToken; RememberToken.objects.filter(user_id=<id>).delete()"
-```
+Native sessions do not provide separate remember-token rotation or theft detection. The legacy
+`RememberToken` table remains inactive to avoid a destructive migration; an old legacy remember
+cookie alone no longer signs a user in.
 
 ### Email configuration
 
@@ -897,12 +882,6 @@ SECURE_SSL_REDIRECT=True
 | `EMAIL_OTP_RESEND_SECONDS` | No | `60` | Minimum seconds between code emails for the same pending account |
 | `EMAIL_DNS_CHECK` | No | `True` | Reject signup domains whose MX lookup fails; resolver outages still fail open |
 | `EMAIL_SIGNUP_RATE_PER_HOUR` | No | `10` | Signup attempts allowed per IP per hour |
-| `SESSION_IDLE_MINUTES` | No | `30` | Minutes without a request before any session ends, remembered or not. The player heartbeat pauses the idle clock while watching |
-| `SESSION_ABSOLUTE_HOURS` | No | `12` | Longest a session can last, even with constant activity (applies while watching too); persistence comes from the remember cookie, not a long session cookie |
-| `SESSION_REMEMBER_DAYS` | No | `30` | Lifetime of the `remember_me` / `admin_remember_me` cookie and its stored token |
-| `REMEMBER_TOKEN_GRACE_SECONDS` | No | `120` | How long the previous validator is still accepted right after rotation (parallel tab loads); after this a mismatch is treated as token theft |
-| `ADMIN_SESSION_IDLE_MINUTES` | No | `15` | Minutes of inactivity before a staff `/admin/` session is signed out |
-| `WATCH_LEASE_SECONDS` | No | `180` | How long the player's heartbeat keeps the idle timeout paused after the last playback ping. The player pings every 60 s while playing, so a dropped heartbeat still leaves ~3 minutes before the idle clock matters |
 | `MAX_SIGNED_IN_DEVICES` | No | `5` | Devices that can stay signed in to one account at once; a new sign-in beyond the limit ends the least recently used session |
 | `EMAIL_TIMEOUT` | No | `15` | Seconds to wait on SMTP before giving up (keeps serverless requests fast) |
 | `SITE_URL` | No | empty | Base URL in emailed reset links, e.g. `https://fenatulabe.com`. Empty = use the request's host |

@@ -43,8 +43,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "catalog.middleware.SplitAdminSessionMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    "catalog.middleware.RememberMeMiddleware",
-    "catalog.middleware.SessionIdleTimeoutMiddleware",
+    "catalog.middleware.AdminReauthenticationMiddleware",
     "catalog.middleware.DeviceSessionMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -118,22 +117,12 @@ EMAIL_OTP_MAX_ATTEMPTS = int(os.getenv("EMAIL_OTP_MAX_ATTEMPTS", "5"))
 EMAIL_OTP_RESEND_SECONDS = int(os.getenv("EMAIL_OTP_RESEND_SECONDS", "60"))
 EMAIL_SIGNUP_RATE_PER_HOUR = int(os.getenv("EMAIL_SIGNUP_RATE_PER_HOUR", "10"))
 
-# Two-cookie sign-in. The session cookie is always a browser-session cookie
-# (no Max-Age), ends after 30 minutes without a request and never lives more
-# than 12 hours. "Remember me" adds a separate HttpOnly token cookie with a
-# rotating selector/validator value that lasts 30 days and silently starts a
-# fresh, low-trust session after the browser closes. Staff /admin/ sessions
-# idle out after 15 minutes. Override with the matching environment variables.
-SESSION_IDLE_MINUTES = int(os.getenv("SESSION_IDLE_MINUTES", "30"))
-SESSION_ABSOLUTE_HOURS = int(os.getenv("SESSION_ABSOLUTE_HOURS", "12"))
-SESSION_REMEMBER_DAYS = int(os.getenv("SESSION_REMEMBER_DAYS", "30"))
-ADMIN_SESSION_IDLE_MINUTES = int(os.getenv("ADMIN_SESSION_IDLE_MINUTES", "15"))
-# A remember token may be replayed once within this window right after rotation
-# (parallel tab loads), after which a mismatch is treated as token theft.
-REMEMBER_TOKEN_GRACE_SECONDS = int(os.getenv("REMEMBER_TOKEN_GRACE_SECONDS", "120"))
-# The player renews this short lease every minute; while it is fresh the idle
-# clock is paused, so a film longer than the idle window never signs anyone out.
-WATCH_LEASE_SECONDS = int(os.getenv("WATCH_LEASE_SECONDS", "180"))
+SESSION_COOKIE_AGE = 20 * 60
+SESSION_SAVE_EVERY_REQUEST = True
+SESSION_EXPIRE_AT_BROWSER_CLOSE = True
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_REMEMBER_DAYS = 30
 
 # How many devices may stay signed in to one account at the same time. A new
 # sign-in beyond the limit ends the session that has been unused the longest.

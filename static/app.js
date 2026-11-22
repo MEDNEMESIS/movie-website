@@ -196,9 +196,10 @@ let expiredHandled = false;
 function handleExpiredSession() {
   if (expiredHandled) return;
   expiredHandled = true;
+  const wasSignedIn = Boolean(SESSION);
   SESSION = null;
   const page = document.body ? document.body.dataset.page || "" : "";
-  if (!PROTECTED_PAGES.has(page)) return;
+  if (!wasSignedIn && !PROTECTED_PAGES.has(page)) return;
   const next = location.pathname.split("/").pop() + location.search;
   location.replace(`login.html?expired=1&next=${encodeURIComponent(next)}`);
 }
@@ -268,6 +269,9 @@ async function apiFetch(path, options = {}) {
       },
     });
   const res = await send();
+  if (res.redirected && new URL(res.url).pathname === "/login.html") {
+    handleExpiredSession();
+  }
   if (res.status === 401) {
     const data = await res.clone().json().catch(() => null);
     if (data && data.expired) handleExpiredSession();
@@ -2088,6 +2092,17 @@ function bindAuthForms() {
   }
   const login = document.getElementById("loginForm");
   if (login) {
+    const google = document.querySelector('.auth-card a.btn-google');
+    const remember = document.getElementById("remember");
+    if (google && remember) {
+      const updateGoogleRemember = () => {
+        const url = new URL(google.href, location.href);
+        url.searchParams.set("remember", remember.checked ? "1" : "0");
+        google.href = url.href;
+      };
+      remember.addEventListener("change", updateGoogleRemember);
+      updateGoogleRemember();
+    }
     login.addEventListener("submit", async (e) => {
       e.preventDefault();
       const emailInput = document.getElementById("email");

@@ -13,21 +13,21 @@
         <p class="page-sub">Welcome back to Fena Tulabe where entertainment starts From.</p>
         <div id="authMsg" class="form-error"></div>
         {% if google_enabled %}
-        {% include "partials/google-button.html" with next=request.GET.next %}
+        {% include "partials/google-button.html" with next=request.GET.next ref=request.GET.ref %}
         <div class="oauth-divider"><span>or</span></div>
         {% endif %}
         <form id="loginForm" novalidate>
             <div class="form-row">
                 <label for="email">Email</label>
-                <input id="email" type="email" required placeholder="example@mail.com">
+                <input id="email" name="email" type="email" autocomplete="username" required placeholder="example@mail.com">
             </div>
             <div class="form-row">
                 <label for="password">Password</label>
-                <input id="password" type="password" required>
+                <input id="password" name="password" type="password" autocomplete="current-password" required>
             </div>
             <label class="remember-row" for="remember">
-                <input id="remember" type="checkbox" checked>
-                <span>Remember me</span>
+                <input id="remember" name="remember" type="checkbox" value="1">
+                <span>Remember me for 30 days</span>
             </label>
             <button class="btn" type="submit" style="width:100%">Log in</button>
             <div class="form-help">

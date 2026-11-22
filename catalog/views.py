@@ -32,9 +32,9 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
-from . import billing, bunny, pesapal, remember
+from . import billing, bunny, pesapal
 from .email_validation import EmailValidationError, validate_signup_email
-from .middleware import enforce_device_limit
+from .middleware import enforce_device_limit, requires_reauthentication
 from .models import (
     EmailVerification,
     Episode,
@@ -66,26 +66,6 @@ def _paywall():
     )
 
 
-def _begin_session(request, remember):
-    """Stamp a fresh password-authenticated sign-in.
-
-    The session cookie is always a browser-session cookie. Persistence lives in
-    the separate rotating remember cookie, so fena_login_at still anchors the
-    12-hour absolute cap.
-    """
-    now = timezone.now().timestamp()
-    request.session["fena_login_at"] = now
-    request.session["fena_last_seen"] = now
-    request.session["fena_remember"] = bool(remember)
-    request.session["fena_auth_level"] = "password"
-    request.session["fena_password_at"] = now
-    request.session.set_expiry(0)
-
-
-def _needs_reauth(request):
-    return request.session.get("fena_auth_level") == "remember"
-
-
 def _reauth_denied():
     return JsonResponse(
         {"error": "Confirm your password to continue.", "reauth": True},
@@ -96,7 +76,7 @@ def _reauth_denied():
 def reauth_required(view):
     @wraps(view)
     def wrapper(request, *args, **kwargs):
-        if _needs_reauth(request):
+        if requires_reauthentication(request.session):
             return _reauth_denied()
         return view(request, *args, **kwargs)
 
@@ -484,18 +464,12 @@ def me(request):
 
 
 @never_cache
-@login_required
 @require_http_methods(["POST"])
 def session_touch(request):
-    """Heartbeat from the player: playback pauses the idle clock, pausing resumes it."""
+    if not request.user.is_authenticated:
+        return JsonResponse({"error": "Your session has ended. Sign in to continue.", "expired": True}, status=401)
     data = _json_body(request)
     watching = True if data is None else bool(data.get("watching", True))
-    now = timezone.now().timestamp()
-    request.session["fena_last_seen"] = now
-    if watching:
-        request.session["fena_watching_until"] = now + settings.WATCH_LEASE_SECONDS
-    else:
-        request.session.pop("fena_watching_until", None)
     return JsonResponse({"ok": True, "watching": watching})
 
 
@@ -596,9 +570,8 @@ def login_view(request):
                 status=403,
             )
         return _json_error("No matching Fena Tulabe account. Check your details or sign up.", 401)
-    request.fena_remember_login = bool(data.get("remember"))
+    request.fena_remember_login = data.get("remember") is True
     login(request, user)
-    _begin_session(request, remember=bool(data.get("remember")))
     return JsonResponse(_me(user))
 
 
@@ -606,7 +579,7 @@ def login_view(request):
 @login_required
 @require_http_methods(["POST"])
 def reauth(request):
-    """Raise a remember-restored session back to password trust."""
+    """Confirm the account password for sensitive actions."""
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
@@ -616,7 +589,6 @@ def reauth(request):
         return _json_error("Too many attempts. Wait a few minutes and try again.", 429)
     if not request.user.check_password(data.get("password") or ""):
         return _json_error("That password isn't correct.", 403)
-    request.session["fena_auth_level"] = "password"
     request.session["fena_password_at"] = timezone.now().timestamp()
     return JsonResponse({"ok": True})
 
@@ -858,6 +830,7 @@ def google_login(request):
         "state": state,
         "next": next_url,
         "ref": (request.GET.get("ref") or "").strip().upper(),
+        "remember": request.GET.get("remember") == "1",
     }
     params = {
         "client_id": settings.GOOGLE_CLIENT_ID,
@@ -932,8 +905,8 @@ def google_callback(request):
             user.first_name = name
             user.save(update_fields=["first_name"])
 
+    request.fena_remember_login = saved.get("remember") is True
     login(request, user)
-    _begin_session(request, remember=False)
     return redirect(saved.get("next") or "/index.html")
 
 
@@ -1007,7 +980,6 @@ def device_revoke(request, pk):
     if device.session_key == request.session.session_key:
         return _json_error("Use log out to end this session.", 400)
     Session.objects.filter(session_key=device.session_key).delete()
-    remember.revoke_session(device.session_key)
     device.delete()
     return JsonResponse({"ok": True})
 
@@ -1079,7 +1051,6 @@ def password_reset_confirm(request):
         return _json_error("This reset link is invalid or has expired.", 400)
     user.set_password(password)
     user.save(update_fields=["password"])
-    remember.revoke_all(user)
     return JsonResponse({"ok": True})
 
 
@@ -1138,7 +1109,9 @@ def profile_update(request):
     user.username = email
     user.save(update_fields=["first_name", "email", "username"])
     if email_changed:
-        remember.revoke_all(user)
+        other_devices = user.devices.exclude(session_key=request.session.session_key)
+        Session.objects.filter(session_key__in=other_devices.values_list("session_key", flat=True)).delete()
+        other_devices.delete()
     return JsonResponse(_me(user))
 
 

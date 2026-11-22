@@ -1,6 +1,5 @@
 import json
 import re
-import secrets
 import tempfile
 from datetime import timedelta
 from decimal import Decimal
@@ -1037,286 +1036,433 @@ class SignupVerificationTests(TestCase):
 
 
 
+class SessionAssertionsMixin:
+    SHORT_AGE = 1200
+    REMEMBER_AGE = 30 * 86400
+
+    def assert_expiry_near(self, key, seconds):
+        expiry = Session.objects.get(session_key=key).expire_date
+        self.assertAlmostEqual((expiry - timezone.now()).total_seconds(), seconds, delta=10)
+        return expiry
+
+    def assert_sliding(self, client, key, path, seconds, cookie_name):
+        # Move the stored deadline back without changing the session payload.
+        old = timezone.now() + timedelta(seconds=seconds - 60)
+        Session.objects.filter(session_key=key).update(expire_date=old)
+        response = client.get(path)
+        self.assertEqual(response.status_code, 200)
+        self.assertGreater(self.assert_expiry_near(key, seconds), old + timedelta(seconds=50))
+        self.assertEqual(response.cookies[cookie_name].value, key)
+        return response
+
+    def assert_cookie_age(self, response, name, remembered):
+        cookie = response.cookies[name]
+        self.assertTrue(cookie["httponly"])
+        self.assertEqual(cookie["samesite"], "Lax")
+        if remembered:
+            self.assertAlmostEqual(int(cookie["max-age"]), self.REMEMBER_AGE, delta=10)
+        else:
+            self.assertEqual(cookie["max-age"], "")
+            self.assertEqual(cookie["expires"], "")
+
+
 @override_settings(EMAIL_DNS_CHECK=False)
-class SessionLifetimeTests(TestCase):
+class SessionLifetimeTests(SessionAssertionsMixin, TestCase):
     def setUp(self):
         cache.clear()
         self.user = make_user(email="login@example.com")
 
     def login(self, **extra):
         return post_json(
-            self.client,
-            "/api/auth/login/",
-            {"email": "login@example.com", "password": "pw123456", **extra},
+            self.client, "/api/auth/login/",
+            {"email": self.user.email, "password": "pw123456", **extra},
         )
 
-    def age_session(self, *, hours=0, idle_minutes=0, remember=False):
-        session = self.client.session
-        now = timezone.now().timestamp()
-        session["fena_login_at"] = now - hours * 3600
-        session["fena_last_seen"] = now - idle_minutes * 60
-        session["fena_remember"] = remember
-        session.save()
-
-    def test_remember_me_adds_a_rotating_token_cookie(self):
-        resp = self.login(remember=True)
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(self.client.session.get_expire_at_browser_close())
-        self.assertIn("remember_me", resp.cookies)
-        cookie = resp.cookies["remember_me"]
-        self.assertTrue(cookie["httponly"])
-        self.assertAlmostEqual(int(cookie["max-age"]), settings.SESSION_REMEMBER_DAYS * 86400, delta=60)
-        token = RememberToken.objects.get(user=self.user)
-        self.assertEqual(token.scope, "site")
-        self.assertNotIn(cookie.value.partition(".")[2], token.validator_hash)
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
-
-    def test_without_remember_me_only_the_session_cookie_is_set(self):
-        resp = self.login(remember=False)
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(self.client.session.get_expire_at_browser_close())
-        self.assertNotIn("remember_me", resp.cookies)
+    def test_short_session_has_browser_cookie_and_sliding_database_expiry(self):
+        response = self.login(remember=False)
+        self.assertEqual(response.status_code, 200)
+        key = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+        self.assert_cookie_age(response, settings.SESSION_COOKIE_NAME, False)
+        self.assert_expiry_near(key, self.SHORT_AGE)
         self.assertFalse(RememberToken.objects.exists())
+        refreshed = self.assert_sliding(self.client, key, "/api/auth/me/", self.SHORT_AGE, settings.SESSION_COOKIE_NAME)
+        self.assertEqual(refreshed.json()["user"]["email"], self.user.email)
+        self.assert_cookie_age(refreshed, settings.SESSION_COOKIE_NAME, False)
+
+    def test_remembered_session_has_persistent_cookie_and_sliding_database_expiry(self):
+        response = self.login(remember=True)
+        self.assertEqual(response.status_code, 200)
+        key = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+        self.assert_cookie_age(response, settings.SESSION_COOKIE_NAME, True)
+        self.assert_expiry_near(key, self.REMEMBER_AGE)
+        self.assertAlmostEqual(self.client.session["fena_password_at"], timezone.now().timestamp(), delta=10)
+        self.assertNotIn("remember_me", response.cookies)
+        self.assertFalse(RememberToken.objects.exists())
+        refreshed = self.assert_sliding(self.client, key, "/api/auth/me/", self.REMEMBER_AGE, settings.SESSION_COOKIE_NAME)
+        self.assert_cookie_age(refreshed, settings.SESSION_COOKIE_NAME, True)
 
     def test_missing_flag_behaves_like_unchecked(self):
-        resp = self.login()
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(self.client.session.get_expire_at_browser_close())
-        self.assertFalse(RememberToken.objects.exists())
+        response = self.login()
+        self.assertEqual(response.status_code, 200)
+        self.assert_cookie_age(response, settings.SESSION_COOKIE_NAME, False)
+        self.assert_expiry_near(self.client.session.session_key, self.SHORT_AGE)
+
+    def test_browser_restart_keeps_only_a_persistent_session(self):
+        for remembered in (False, True):
+            with self.subTest(remembered=remembered):
+                self.client = Client()
+                response = self.login(remember=remembered)
+                fresh = Client()
+                for name, cookie in response.cookies.items():
+                    if cookie["max-age"]:
+                        fresh.cookies[name] = cookie.value
+                user = fresh.get("/api/auth/me/").json()["user"]
+                if remembered:
+                    self.assertEqual(user["email"], self.user.email)
+                else:
+                    self.assertIsNone(user)
+
+    @override_settings(SESSION_COOKIE_SECURE=True)
+    def test_secure_cookie_flag_is_set_when_enabled(self):
+        response = self.login(remember=True)
+        self.assertTrue(response.cookies[settings.SESSION_COOKIE_NAME]["secure"])
+
+    def test_json_remember_accepts_only_boolean(self):
+        for value in ("true", "false", "1", 1, 0, None, [], {}):
+            with self.subTest(value=value):
+                client = Client()
+                response = post_json(client, "/api/auth/login/", {
+                    "email": self.user.email, "password": "pw123456", "remember": value,
+                })
+                if response.status_code == 200:
+                    self.assert_cookie_age(response, settings.SESSION_COOKIE_NAME, False)
+                    self.assert_expiry_near(client.session.session_key, self.SHORT_AGE)
+                else:
+                    self.assertEqual(response.status_code, 400)
+                    self.assertNotIn("_auth_user_id", client.session)
 
     def test_signup_does_not_start_a_session_before_verification(self):
         resp = post_json(
-            self.client,
-            "/api/auth/signup/",
+            self.client, "/api/auth/signup/",
             {"name": "New Viewer", "email": "new@example.com", "password": "pw123456"},
         )
         self.assertEqual(resp.status_code, 202)
         self.assertNotIn("_auth_user_id", self.client.session)
         self.assertNotIn("fena_login_at", self.client.session)
 
-    def test_idle_session_is_signed_out_with_401(self):
-        self.login(remember=False)
-        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES + 1)
-        resp = self.client.get("/api/auth/me/")
-        self.assertEqual(resp.status_code, 401)
-        self.assertTrue(resp.json()["expired"])
-        self.assertNotIn("_auth_user_id", self.client.session)
+    def test_expired_database_session_cannot_authenticate(self):
+        for remembered in (False, True):
+            with self.subTest(remembered=remembered):
+                self.client = Client()
+                self.assertEqual(self.login(remember=remembered).status_code, 200)
+                key = self.client.session.session_key
+                Session.objects.filter(session_key=key).update(expire_date=timezone.now() - timedelta(seconds=1))
+                response = self.client.get("/api/auth/me/")
+                self.assertTrue(response.status_code == 401 or (response.status_code == 200 and response.json()["user"] is None))
+                self.assertNotIn("_auth_user_id", self.client.session)
+                page = self.client.get("/watch.html?id=blue-hour")
+                self.assertEqual(page.status_code, 302)
+                self.assertIn("/login.html", page["Location"])
+                self.assertIn("next=", page["Location"])
 
-    def test_expired_page_redirects_to_login_with_next(self):
-        self.login(remember=False)
-        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES + 1)
-        resp = self.client.get("/watch.html?id=blue-hour")
-        self.assertEqual(resp.status_code, 302)
-        self.assertIn("/login.html?expired=1&next=", resp["Location"])
-        self.assertIn("%2Fwatch.html", resp["Location"])
+    def test_remembered_browsing_survives_more_than_twenty_minutes(self):
+        self.assertEqual(self.login(remember=True).status_code, 200)
+        key = self.client.session.session_key
+        session = self.client.session
+        past = timezone.now().timestamp() - 21 * 60
+        session["fena_password_at"] = past
+        session["fena_login_at"] = past
+        session["fena_last_seen"] = past
+        session.save()
+        for _ in range(2):
+            response = self.client.get("/api/auth/me/")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["user"]["email"], self.user.email)
+            self.assertEqual(self.client.session.session_key, key)
+            self.assert_expiry_near(key, self.REMEMBER_AGE)
 
-    def test_session_within_idle_window_stays_signed_in(self):
-        self.login(remember=False)
-        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES - 1)
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
-
-    def test_remembered_session_also_ends_after_the_idle_window(self):
-        self.login(remember=True)
-        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES + 1, remember=True)
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
-        self.assertTrue(RememberToken.objects.filter(user=self.user).exists())
-        restored = self.client.get("/api/auth/me/")
-        self.assertEqual(restored.status_code, 200)
-        self.assertEqual(self.client.session.get("fena_auth_level"), "remember")
-
-    def test_session_hits_the_absolute_cap(self):
-        self.login(remember=False)
-        self.age_session(hours=settings.SESSION_ABSOLUTE_HOURS + 1)
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
-
-    def test_remembered_session_hits_the_absolute_cap(self):
-        self.login(remember=True)
-        self.age_session(hours=settings.SESSION_ABSOLUTE_HOURS + 1, remember=True)
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
-
-    def test_heartbeat_refreshes_the_idle_clock(self):
-        self.login(remember=False)
-        self.age_session(idle_minutes=5)
+    def test_heartbeat_refreshes_database_expiry(self):
+        self.assertEqual(self.login(remember=False).status_code, 200)
+        key = self.client.session.session_key
+        old = timezone.now() + timedelta(seconds=self.SHORT_AGE - 60)
+        Session.objects.filter(session_key=key).update(expire_date=old)
         self.assertEqual(self.client.post("/api/auth/session/touch/").status_code, 200)
-        refreshed = self.client.session["fena_last_seen"]
-        self.assertGreater(refreshed, timezone.now().timestamp() - 30)
+        self.assertGreater(self.assert_expiry_near(key, self.SHORT_AGE), old + timedelta(seconds=50))
 
-    def test_playback_lease_pauses_the_idle_clock(self):
-        self.login(remember=False)
-        self.age_session(idle_minutes=settings.SESSION_IDLE_MINUTES + 5)
-        session = self.client.session
-        session["fena_watching_until"] = timezone.now().timestamp() + settings.WATCH_LEASE_SECONDS
-        session.save()
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+    @override_settings(GOOGLE_CLIENT_ID="client", GOOGLE_CLIENT_SECRET="secret")
+    def test_google_login_defaults_to_short_browser_session(self):
+        start = self.client.get("/api/auth/google/")
+        self.assertEqual(start.status_code, 302)
+        state = self.client.session["google_oauth"]["state"]
+        token_response = mock.Mock()
+        token_response.json.return_value = {"access_token": "access"}
+        profile_response = mock.Mock()
+        profile_response.json.return_value = {"email": self.user.email, "email_verified": True}
+        with mock.patch("catalog.views.requests.post", return_value=token_response), \
+                mock.patch("catalog.views.requests.get", return_value=profile_response):
+            response = self.client.get("/api/auth/google/callback/", {"state": state, "code": "code"})
+        self.assertEqual(response.status_code, 302)
+        self.assert_cookie_age(response, settings.SESSION_COOKIE_NAME, False)
+        self.assert_expiry_near(self.client.session.session_key, self.SHORT_AGE)
+        self.assertEqual(self.client.get("/api/auth/me/").json()["user"]["email"], self.user.email)
 
-    def test_pausing_clears_the_playback_lease(self):
-        self.login(remember=False)
-        resp = post_json(self.client, "/api/auth/session/touch/", {"watching": True})
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn("fena_watching_until", self.client.session)
-        post_json(self.client, "/api/auth/session/touch/", {"watching": False})
-        self.assertNotIn("fena_watching_until", self.client.session)
+    @override_settings(GOOGLE_CLIENT_ID="client", GOOGLE_CLIENT_SECRET="secret")
+    def test_google_login_honors_remember_choice(self):
+        self.client.get("/api/auth/google/", {"remember": "1"})
+        saved = self.client.session["google_oauth"]
+        self.assertTrue(saved["remember"])
+        token_response = mock.Mock()
+        token_response.json.return_value = {"access_token": "access"}
+        profile_response = mock.Mock()
+        profile_response.json.return_value = {"email": self.user.email, "email_verified": True}
+        with mock.patch("catalog.views.requests.post", return_value=token_response), \
+                mock.patch("catalog.views.requests.get", return_value=profile_response):
+            response = self.client.get("/api/auth/google/callback/", {"state": saved["state"], "code": "code"})
+        self.assert_cookie_age(response, settings.SESSION_COOKIE_NAME, True)
+        self.assert_expiry_near(self.client.session.session_key, self.REMEMBER_AGE)
 
-    def test_playback_does_not_bypass_the_absolute_session_cap(self):
-        self.login(remember=False)
-        self.age_session(hours=settings.SESSION_ABSOLUTE_HOURS + 1)
-        session = self.client.session
-        session["fena_watching_until"] = timezone.now().timestamp() + settings.WATCH_LEASE_SECONDS
-        session.save()
-        self.assertEqual(self.client.get("/api/auth/me/").status_code, 401)
 
-
-class RememberMeFlowTests(TestCase):
+class RememberMeFlowTests(SessionAssertionsMixin, TestCase):
     def setUp(self):
         cache.clear()
         self.user = make_user(email="remember@example.com")
 
-    def sign_in(self, remember=True, client=None):
-        client = client or self.client
-        return post_json(
-            client,
-            "/api/auth/login/",
-            {"email": "remember@example.com", "password": "pw123456", "remember": remember},
+    def sign_in(self, client=None):
+        return post_json(client or self.client, "/api/auth/login/", {
+            "email": self.user.email, "password": "pw123456", "remember": True,
+        })
+
+    def test_valid_legacy_cookie_cannot_restore_a_session(self):
+        validator = "legacy-validator"
+        token = RememberToken.objects.create(
+            selector="legacy-site", validator_hash=sha256(validator.encode()).hexdigest(),
+            user=self.user, scope="site", expires_at=timezone.now() + timedelta(days=30),
         )
-
-    def restored_client(self):
-        resp = self.sign_in(remember=True)
         fresh = Client()
-        fresh.cookies["remember_me"] = resp.cookies["remember_me"].value
-        return fresh
+        fresh.cookies["remember_me"] = f"{token.selector}.{validator}"
+        for _ in range(2):
+            response = fresh.get("/api/auth/me/")
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNone(response.json()["user"])
+        self.assertFalse("_auth_user_id" in fresh.session)
 
-    def test_valid_cookie_restores_a_low_trust_session_and_rotates(self):
-        fresh = self.restored_client()
-        restored = fresh.get("/api/auth/me/")
-        self.assertEqual(restored.status_code, 200)
-        self.assertEqual(restored.json()["user"]["email"], "remember@example.com")
-        self.assertEqual(fresh.session.get("fena_auth_level"), "remember")
-        rotated = restored.cookies["remember_me"].value
-        self.assertTrue(rotated)
-        token = RememberToken.objects.get(user=self.user)
-        self.assertTrue(token.previous_hash)
-        self.assertNotEqual(token.validator_hash, token.previous_hash)
+    def test_logout_deletes_session_and_old_key_cannot_be_replayed(self):
+        self.assertEqual(self.sign_in().status_code, 200)
+        key = self.client.session.session_key
+        self.assertTrue(Session.objects.filter(session_key=key).exists())
+        self.assertEqual(self.client.post("/api/auth/logout/").status_code, 200)
+        self.assertFalse(Session.objects.filter(session_key=key).exists())
+        replay = Client()
+        replay.cookies[settings.SESSION_COOKIE_NAME] = key
+        self.assertIsNone(replay.get("/api/auth/me/").json()["user"])
 
-    def test_wrong_validator_is_treated_as_theft_and_revokes_tokens(self):
-        self.sign_in(remember=True)
-        token = RememberToken.objects.get(user=self.user)
-        bad = Client()
-        bad.cookies["remember_me"] = f"{token.selector}.{secrets.token_urlsafe(32)}"
-        res = bad.get("/api/auth/me/")
-        self.assertEqual(res.status_code, 200)
-        self.assertIsNone(res.json()["user"])
-        self.assertFalse(RememberToken.objects.exists())
-        self.assertEqual(res.cookies["remember_me"].value, "")
+    def test_device_revoke_invalidates_other_remembered_session(self):
+        other = Client()
+        self.assertEqual(self.sign_in().status_code, 200)
+        self.assertEqual(self.sign_in(other).status_code, 200)
+        other_key = other.session.session_key
+        other.get("/api/auth/me/")
+        device = UserDevice.objects.get(user=self.user, session_key=other_key)
+        self.assertEqual(self.client.post(f"/api/auth/devices/{device.pk}/revoke/").status_code, 200)
+        self.assertFalse(Session.objects.filter(session_key=other_key).exists())
+        self.assertIsNone(other.get("/api/auth/me/").json()["user"])
+        self.assertEqual(self.client.get("/api/auth/me/").json()["user"]["email"], self.user.email)
 
-    def test_expired_token_is_deleted_and_ignored(self):
-        resp = self.sign_in(remember=True)
-        raw = resp.cookies["remember_me"].value
-        token = RememberToken.objects.get(user=self.user)
-        token.expires_at = timezone.now() - timedelta(seconds=1)
-        token.save(update_fields=["expires_at"])
-        fresh = Client()
-        fresh.cookies["remember_me"] = raw
-        self.assertIsNone(fresh.get("/api/auth/me/").json()["user"])
-        self.assertFalse(RememberToken.objects.exists())
-
-    def test_logout_revokes_the_token_and_clears_the_cookie(self):
-        self.sign_in(remember=True)
-        res = self.client.post("/api/auth/logout/")
-        self.assertFalse(RememberToken.objects.exists())
-        self.assertEqual(res.cookies["remember_me"].value, "")
-
-    def test_sensitive_action_requires_the_password_again(self):
-        fresh = self.restored_client()
-        self.assertEqual(fresh.get("/api/auth/me/").status_code, 200)
-        denied = post_json(
-            fresh, "/api/profile/", {"name": "New Name", "email": "remember@example.com"}
-        )
+    def test_sensitive_action_requires_recent_password(self):
+        self.assertEqual(self.sign_in().status_code, 200)
+        payload = {"name": "New Name", "email": self.user.email}
+        self.assertEqual(post_json(self.client, "/api/profile/", payload).status_code, 200)
+        session = self.client.session
+        session["fena_password_at"] = timezone.now().timestamp() - 21 * 60
+        session.save()
+        self.assertEqual(self.client.get("/api/auth/me/").json()["user"]["email"], self.user.email)
+        denied = post_json(self.client, "/api/profile/", payload)
         self.assertEqual(denied.status_code, 403)
         self.assertTrue(denied.json()["reauth"])
-        self.assertEqual(
-            post_json(fresh, "/api/auth/reauth/", {"password": "wrong-one"}).status_code, 403
-        )
-        self.assertEqual(
-            post_json(fresh, "/api/auth/reauth/", {"password": "pw123456"}).status_code, 200
-        )
-        allowed = post_json(
-            fresh, "/api/profile/", {"name": "New Name", "email": "remember@example.com"}
-        )
-        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(post_json(self.client, "/api/auth/reauth/", {"password": "wrong-one"}).status_code, 403)
+        self.assertEqual(post_json(self.client, "/api/profile/", payload).status_code, 403)
+        self.assertEqual(post_json(self.client, "/api/auth/reauth/", {"password": "pw123456"}).status_code, 200)
+        self.assertAlmostEqual(self.client.session["fena_password_at"], timezone.now().timestamp(), delta=10)
+        self.assertEqual(post_json(self.client, "/api/profile/", payload).status_code, 200)
 
-    def test_password_reset_revokes_remember_tokens(self):
-        self.sign_in(remember=True)
+    def test_password_reset_invalidates_other_sessions_on_next_request(self):
+        other = Client()
+        self.assertEqual(self.sign_in().status_code, 200)
+        self.assertEqual(self.sign_in(other).status_code, 200)
+        keys = (self.client.session.session_key, other.session.session_key)
         self.user.refresh_from_db()
         uid = urlsafe_base64_encode(force_bytes(self.user.pk))
         token = default_token_generator.make_token(self.user)
-        res = post_json(
-            self.client,
-            "/api/auth/password-reset-confirm/",
-            {"uid": uid, "token": token, "password": "newpw123456"},
-        )
-        self.assertEqual(res.status_code, 200)
-        self.assertFalse(RememberToken.objects.exists())
+        response = post_json(Client(), "/api/auth/password-reset-confirm/", {
+            "uid": uid, "token": token, "password": "newpw123456",
+        })
+        self.assertEqual(response.status_code, 200)
+        for client, key in zip((self.client, other), keys):
+            response = client.get("/api/auth/me/")
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNone(response.json()["user"])
+            self.assertFalse(Session.objects.filter(session_key=key).exists())
 
 
-class AdminRememberTests(TestCase):
+class AdminRememberTests(SessionAssertionsMixin, TestCase):
     def setUp(self):
         cache.clear()
         self.staff = User.objects.create_superuser("boss2@example.com", "boss2@example.com", "pw123456")
 
-    def admin_login(self):
-        return self.client.post(
-            "/admin/login/",
-            {
-                "username": "boss2@example.com",
-                "password": "pw123456",
-                "next": "/admin/",
-                "remember_me": "1",
-            },
+    def admin_login(self, remember=True, client=None):
+        data = {"username": self.staff.username, "password": "pw123456", "next": "/admin/"}
+        if remember:
+            data["remember_me"] = "1"
+        return (client or self.client).post("/admin/login/", data)
+
+    def test_admin_short_and_remembered_sessions_have_sliding_expiry(self):
+        for remembered, age in ((False, self.SHORT_AGE), (True, self.REMEMBER_AGE)):
+            with self.subTest(remembered=remembered):
+                self.client = Client()
+                response = self.admin_login(remembered)
+                self.assertEqual(response.status_code, 302)
+                key = self.client.cookies["admin_sessionid"].value
+                self.assert_cookie_age(response, "admin_sessionid", remembered)
+                self.assert_expiry_near(key, age)
+                if remembered:
+                    self.assertAlmostEqual(SessionStore(session_key=key)["fena_password_at"], timezone.now().timestamp(), delta=10)
+                self.assertNotIn("admin_remember_me", response.cookies)
+                self.assertFalse(RememberToken.objects.exists())
+                refreshed = self.assert_sliding(self.client, key, "/admin/", age, "admin_sessionid")
+                self.assert_cookie_age(refreshed, "admin_sessionid", remembered)
+
+    def test_expired_admin_session_is_not_authenticated(self):
+        for remembered in (False, True):
+            with self.subTest(remembered=remembered):
+                self.client = Client()
+                self.admin_login(remembered)
+                key = self.client.cookies["admin_sessionid"].value
+                Session.objects.filter(session_key=key).update(expire_date=timezone.now() - timedelta(seconds=1))
+                response = self.client.get("/admin/")
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("/admin/login/", response["Location"])
+
+    def test_legacy_admin_cookie_cannot_restore_session(self):
+        validator = "legacy-admin-validator"
+        token = RememberToken.objects.create(
+            selector="legacy-admin", validator_hash=sha256(validator.encode()).hexdigest(),
+            user=self.staff, scope="admin", expires_at=timezone.now() + timedelta(days=30),
         )
-
-    def test_admin_login_issues_its_own_remember_cookie(self):
-        resp = self.admin_login()
-        self.assertIn("admin_remember_me", resp.cookies)
-        self.assertNotIn("remember_me", resp.cookies)
-        token = RememberToken.objects.get(user=self.staff)
-        self.assertEqual(token.scope, "admin")
-
-    def test_restored_admin_session_must_reenter_password_for_writes(self):
-        resp = self.admin_login()
         fresh = Client()
-        fresh.cookies["admin_remember_me"] = resp.cookies["admin_remember_me"].value
-        self.assertEqual(fresh.get("/admin/").status_code, 200)
-        blocked = fresh.post(
-            "/admin/catalog/subscription/grant/",
-            {"user": self.staff.pk, "duration": 1, "unit": "weeks"},
-        )
+        fresh.cookies["admin_remember_me"] = f"{token.selector}.{validator}"
+        response = fresh.get("/admin/")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/admin/login/", response["Location"])
+
+    def test_remembered_admin_requires_recent_password_for_unsafe_requests(self):
+        self.admin_login()
+        key = self.client.cookies["admin_sessionid"].value
+        session = SessionStore(session_key=key)
+        session["fena_password_at"] = timezone.now().timestamp() - 21 * 60
+        session.save()
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
+        target = "/admin/catalog/subscription/grant/"
+        blocked = self.client.post(target, {"user": self.staff.pk, "duration": 1, "unit": "weeks"})
         self.assertEqual(blocked.status_code, 302)
-        self.assertIn("/admin/login/?reauth=1", blocked["Location"])
+        parsed = urlparse(blocked["Location"])
+        self.assertEqual(parsed.path, "/admin/login/")
+        self.assertEqual(parse_qs(parsed.query), {"reauth": ["1"], "next": [target]})
+        login_page = self.client.get(blocked["Location"])
+        self.assertContains(login_page, 'id="id_remember_me" value="1" checked')
+        forged_page = Client().get("/admin/login/?reauth=1&remember=1")
+        self.assertNotContains(forged_page, 'id="id_remember_me" value="1" checked')
+        self.assertFalse(Session.objects.filter(session_key=key).exists())
+        self.assertEqual(self.client.get("/admin/").status_code, 302)
+        self.assertFalse(self.staff.subscriptions.exists())
+        self.assertEqual(self.admin_login().status_code, 302)
+        allowed = self.client.post(target, {"user": self.staff.pk, "duration": 1, "unit": "weeks"})
+        self.assertEqual(allowed.status_code, 302)
+        self.assertTrue(self.staff.subscriptions.exists())
+
+    def test_stale_admin_logout_and_login_are_exempt_from_step_up(self):
+        self.admin_login()
+        key = self.client.cookies["admin_sessionid"].value
+        session = SessionStore(session_key=key)
+        session["fena_password_at"] = timezone.now().timestamp() - 21 * 60
+        session.save()
+        response = self.client.post("/admin/logout/")
+        self.assertNotIn("reauth=1", response.get("Location", ""))
+        self.assertFalse(Session.objects.filter(session_key=key).exists())
+        self.assertEqual(self.admin_login().status_code, 302)
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
 
     def test_admin_login_page_offers_remember_me_and_reauth_notice(self):
         page = self.client.get("/admin/login/")
         self.assertContains(page, 'name="remember_me"')
         self.assertContains(self.client.get("/admin/login/?reauth=1"), "enter your password again")
 
-    def test_admin_password_change_revokes_remember_tokens(self):
+    def test_password_change_invalidates_other_admin_and_site_sessions(self):
         self.admin_login()
-        self.assertEqual(RememberToken.objects.count(), 1)
-        self.staff.set_password("newpw123456")
-        self.staff.save()
-        self.assertFalse(RememberToken.objects.exists())
+        other = Client()
+        self.admin_login(client=other)
+        site = Client()
+        self.assertEqual(post_json(site, "/api/auth/login/", {
+            "email": self.staff.email, "password": "pw123456", "remember": True,
+        }).status_code, 200)
+        other_key = other.cookies["admin_sessionid"].value
+        site_key = site.session.session_key
+        changed = self.client.post("/admin/password_change/", {
+            "old_password": "pw123456", "new_password1": "BrandNew99x", "new_password2": "BrandNew99x",
+        })
+        self.assertEqual(changed.status_code, 302)
+        self.staff.refresh_from_db()
+        self.assertTrue(self.staff.check_password("BrandNew99x"))
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
+        self.assertEqual(other.get("/admin/").status_code, 302)
+        self.assertIsNone(site.get("/api/auth/me/").json()["user"])
+        self.assertFalse(Session.objects.filter(session_key__in=[other_key, site_key]).exists())
 
-    def test_admin_logout_revokes_only_the_admin_token(self):
-        make_user(email="site-viewer@example.com")
-        post_json(
-            self.client,
-            "/api/auth/login/",
-            {"email": "site-viewer@example.com", "password": "pw123456", "remember": True},
+    def test_remembered_site_and_admin_logout_are_independent(self):
+        viewer = make_user(email="site-viewer@example.com")
+        for logout_admin in (True, False):
+            with self.subTest(logout_admin=logout_admin):
+                self.client = Client()
+                self.assertEqual(post_json(self.client, "/api/auth/login/", {
+                    "email": viewer.email, "password": "pw123456", "remember": True,
+                }).status_code, 200)
+                self.admin_login()
+                site_key = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+                admin_key = self.client.cookies["admin_sessionid"].value
+                self.assertNotEqual(site_key, admin_key)
+                self.assert_expiry_near(site_key, self.REMEMBER_AGE)
+                self.assert_expiry_near(admin_key, self.REMEMBER_AGE)
+                if logout_admin:
+                    self.client.post("/admin/logout/")
+                    self.assertFalse(Session.objects.filter(session_key=admin_key).exists())
+                    self.assertTrue(Session.objects.filter(session_key=site_key).exists())
+                    self.assertEqual(self.client.get("/api/auth/me/").json()["user"]["email"], viewer.email)
+                    self.assertEqual(self.client.get("/admin/").status_code, 302)
+                else:
+                    self.client.post("/api/auth/logout/")
+                    self.assertFalse(Session.objects.filter(session_key=site_key).exists())
+                    self.assertTrue(Session.objects.filter(session_key=admin_key).exists())
+                    self.assertIsNone(self.client.get("/api/auth/me/").json()["user"])
+                    self.assertEqual(self.client.get("/admin/").status_code, 200)
+
+    def test_staff_viewing_access_ignores_subscription_but_not_expired_session(self):
+        movie = Movie.objects.create(
+            slug="staff-access", title="Staff Access", year=2024, runtime="1h", description="d",
+            genres=["Drama"], is_published=True, bunny_video_id="vid",
+            bunny_library_id="lib", stream_status=Movie.StreamStatus.READY,
         )
-        self.admin_login()
-        self.assertEqual(RememberToken.objects.count(), 2)
-        self.client.post("/admin/logout/")
-        self.assertEqual(RememberToken.objects.filter(scope="admin").count(), 0)
-        self.assertEqual(RememberToken.objects.filter(scope="site").count(), 1)
+        self.assertEqual(post_json(self.client, "/api/auth/login/", {
+            "email": self.staff.email, "password": "pw123456", "remember": True,
+        }).status_code, 200)
+        self.assertFalse(self.staff.subscriptions.exists())
+        self.assertEqual(self.client.get(f"/api/movies/{movie.slug}/").status_code, 200)
+        Subscription.objects.create(
+            user=self.staff, status=Subscription.Status.EXPIRED,
+            started_at=timezone.now() - timedelta(days=60), expires_at=timezone.now() - timedelta(days=30),
+        )
+        self.assertEqual(self.client.get(f"/api/movies/{movie.slug}/").status_code, 200)
+        key = self.client.session.session_key
+        Session.objects.filter(session_key=key).update(expire_date=timezone.now() - timedelta(seconds=1))
+        self.assertNotEqual(self.client.get(f"/api/movies/{movie.slug}/").status_code, 200)
 
 
 class PaywallTests(TestCase):
@@ -2253,19 +2399,26 @@ class AdminPasswordResetTests(TestCase):
         self.staff.refresh_from_db()
         self.assertTrue(self.staff.check_password("BrandNew99x"))
 
-    def test_reset_revokes_remember_tokens(self):
-        RememberToken.objects.create(
-            selector="reset-selector",
-            validator_hash=sha256(b"validator").hexdigest(),
-            user=self.staff,
-            scope="admin",
-            expires_at=timezone.now() + timedelta(days=30),
-        )
+    def test_reset_invalidates_remembered_admin_and_site_sessions(self):
+        admin_client = Client()
+        login = admin_client.post("/admin/login/", {
+            "username": self.staff.username, "password": "oldpass123",
+            "next": "/admin/", "remember_me": "1",
+        })
+        self.assertEqual(login.status_code, 302)
+        site = Client()
+        self.assertEqual(post_json(site, "/api/auth/login/", {
+            "email": self.staff.email, "password": "oldpass123", "remember": True,
+        }).status_code, 200)
+        admin_key = admin_client.cookies["admin_sessionid"].value
+        site_key = site.session.session_key
         self.request_reset()
-        self.choose_password(self.use_link(), "BrandNew99x")
-        self.assertFalse(RememberToken.objects.exists())
+        self.assertEqual(self.choose_password(self.use_link(), "BrandNew99x").status_code, 302)
+        self.assertEqual(admin_client.get("/admin/").status_code, 302)
+        self.assertIsNone(site.get("/api/auth/me/").json()["user"])
+        self.assertFalse(Session.objects.filter(session_key__in=[admin_key, site_key]).exists())
 
-    def test_remembered_admin_can_still_reset(self):
+    def test_stale_remembered_admin_can_still_reset(self):
         login = self.client.post(
             "/admin/login/",
             {
@@ -2275,20 +2428,20 @@ class AdminPasswordResetTests(TestCase):
                 "remember_me": "1",
             },
         )
-        self.assertIn("admin_remember_me", login.cookies)
+        self.assertEqual(login.status_code, 302)
+        key = self.client.cookies["admin_sessionid"].value
+        session = SessionStore(session_key=key)
+        session["fena_password_at"] = timezone.now().timestamp() - 21 * 60
+        session.save()
+        self.assertEqual(self.client.get("/admin/").status_code, 200)
+        self.assertEqual(self.client.get("/admin/password_reset/").status_code, 200)
 
-        Session.objects.all().delete()  # browser closed
-        fresh = Client()
-        fresh.cookies["admin_remember_me"] = login.cookies["admin_remember_me"].value
-        self.assertEqual(fresh.get("/admin/").status_code, 200)  # low-trust restore
-        self.assertEqual(fresh.get("/admin/password_reset/").status_code, 200)
-
-        sent = fresh.post("/admin/password_reset/", {"email": "admin-reset@example.com"})
+        sent = self.client.post("/admin/password_reset/", {"email": "admin-reset@example.com"})
         self.assertEqual(sent.status_code, 302)
         self.assertEqual(sent["Location"], "/admin/password_reset/done/")
 
-        set_url = self.use_link(fresh)
-        done = self.choose_password(set_url, "BrandNew99x", fresh)
+        set_url = self.use_link()
+        done = self.choose_password(set_url, "BrandNew99x")
         self.assertEqual(done["Location"], "/admin/login/?reset=1")
         self.staff.refresh_from_db()
         self.assertTrue(self.staff.check_password("BrandNew99x"))
