@@ -820,11 +820,17 @@ def google_login(request):
     """Send the browser to Google's consent screen (server-side OAuth flow)."""
     if not _google_enabled():
         return _google_error("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are not set")
-    next_url = request.GET.get("next", "")
-    if not url_has_allowed_host_and_scheme(
-        next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
-    ):
-        next_url = ""
+    next_url = request.GET.get("next", "").strip()
+
+    if next_url:
+        if not url_has_allowed_host_and_scheme(
+            next_url,
+            allowed_hosts={request.get_host()},
+            require_https=request.is_secure(),
+        ):
+            next_url = ""
+        elif not next_url.startswith(("http://", "https://", "/")):
+            next_url = f"/{next_url}"
     state = secrets.token_urlsafe(32)
     request.session["google_oauth"] = {
         "state": state,
@@ -907,7 +913,17 @@ def google_callback(request):
 
     request.fena_remember_login = saved.get("remember") is True
     login(request, user)
-    return redirect(saved.get("next") or "/")
+
+    next_url = saved.get("next") or "/"
+
+    if not next_url.startswith(("http://", "https://", "/")):
+        next_url = f"/{next_url}"
+
+    return redirect(next_url)
+
+
+
+    
 
 
 NEW_RELEASE_LIMIT = 12
