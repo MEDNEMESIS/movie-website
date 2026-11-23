@@ -907,7 +907,7 @@ def google_callback(request):
 
     request.fena_remember_login = saved.get("remember") is True
     login(request, user)
-    return redirect(saved.get("next") or "/index.html")
+    return redirect(saved.get("next") or "/")
 
 
 NEW_RELEASE_LIMIT = 12
