@@ -146,7 +146,7 @@
     const status =
       movie.stream_status && movie.stream_status !== "Not uploaded"
         ? `${movie.stream_status}${movie.encode_progress ? ` · ${movie.encode_progress}% encoded` : ""}`
-        : "This title is waiting for a Bunny Stream upload from Django Admin.";
+        : "This title is waiting for an upload from the Admin.";
     return `
       <div class="player-shell">
         <img src="${esc(movie.backdrop)}" alt="">
