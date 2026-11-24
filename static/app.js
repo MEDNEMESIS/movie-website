@@ -909,17 +909,28 @@ function bindChrome() {
 }
 
 function bindCarousels() {
-  document.querySelectorAll(".arrow").forEach((arrow) => {
-    const list = arrow.parentElement && arrow.parentElement.querySelector(".movie-list");
-    if (!list) return;
-    arrow.addEventListener("click", () => {
-      const remaining = list.scrollWidth - list.clientWidth - list.scrollLeft;
-      const step = Math.floor(list.clientWidth * 0.9);
-      list.scrollTo({
-        left: remaining > step ? list.scrollLeft + step : 0,
-        behavior: "smooth",
-      });
+  document.querySelectorAll(".movie-list-wrapper").forEach((wrapper) => {
+    const list = wrapper.querySelector(".movie-list");
+    const leftArrow = wrapper.querySelector(".arrow-left");
+    const rightArrow = wrapper.querySelector(".arrow-right");
+    if (!list || !leftArrow || !rightArrow) return;
+
+    const updateArrows = () => {
+      const maxScroll = list.scrollWidth - list.clientWidth;
+      leftArrow.disabled = list.scrollLeft <= 1;
+      rightArrow.disabled = maxScroll - list.scrollLeft <= 1;
+    };
+
+    leftArrow.addEventListener("click", () => {
+      list.scrollBy({ left: -Math.floor(list.clientWidth * 0.9), behavior: "smooth" });
     });
+    rightArrow.addEventListener("click", () => {
+      list.scrollBy({ left: Math.floor(list.clientWidth * 0.9), behavior: "smooth" });
+    });
+
+    list.addEventListener("scroll", updateArrows, { passive: true });
+    window.addEventListener("resize", updateArrows);
+    updateArrows();
   });
 }
 
@@ -1103,7 +1114,12 @@ function renderHome() {
         </div>
         <div class="movie-list-wrapper">
           <div class="movie-list">${items.slice(0, 14).map((m) => movieCard(m)).join("")}</div>
-          <i class="fas fa-chevron-right arrow"></i>
+          <button type="button" class="arrow arrow-left" aria-label="Scroll movies left">
+            <i class="fas fa-chevron-left" aria-hidden="true"></i>
+          </button>
+          <button type="button" class="arrow arrow-right" aria-label="Scroll movies right">
+            <i class="fas fa-chevron-right" aria-hidden="true"></i>
+          </button>
         </div>
       </div>`
     )

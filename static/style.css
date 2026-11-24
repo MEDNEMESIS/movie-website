@@ -870,11 +870,13 @@ body.light-mode .view-all:hover {
 }
 
 .arrow {
+  border: 0;
+  padding: 8px;
+  background: transparent;
   font-size: 48px;
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
-  right: 4px;
   color: white;
   opacity: 0.75;
   cursor: pointer;
@@ -883,8 +885,21 @@ body.light-mode .view-all:hover {
   user-select: none;
 }
 
+.arrow-left {
+  left: 4px;
+}
+
+.arrow-right {
+  right: 4px;
+}
+
 .arrow:hover {
   opacity: 1;
+}
+
+.arrow:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 .page {
