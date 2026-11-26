@@ -611,6 +611,36 @@ class UserDevice(models.Model):
         }
 
 
+class LoginGuard(models.Model):
+    """Server-side failed-login counter for one account or network."""
+
+    class Scope(models.TextChoices):
+        ACCOUNT = "account", "Account"
+        IP = "ip", "IP address"
+
+    scope = models.CharField(max_length=8, choices=Scope.choices)
+    key = models.CharField(max_length=64)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="login_guards",
+    )
+    failures = models.PositiveIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["scope", "key"], name="unique_login_guard_scope_key")
+        ]
+        indexes = [models.Index(fields=["locked_until"])]
+
+    def __str__(self):
+        return f"{self.get_scope_display()} login guard ({self.failures} failures)"
+
+
 class RememberToken(models.Model):
     """Selector/validator credential behind the rotating "remember me" cookie.
 

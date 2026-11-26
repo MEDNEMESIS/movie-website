@@ -32,6 +32,7 @@ from catalog.models import (
     MovieDownload,
     Payment,
     EmailVerification,
+    LoginGuard,
     SignupChallenge,
     Plan,
     Referral,
@@ -645,14 +646,165 @@ class EmailValidationTests(TestCase):
         self.assertIn("valid email", resp.json()["error"])
         self.assertFalse(User.objects.filter(first_name="A").exists())
 
-    def test_login_rejects_a_malformed_email(self):
+    def test_login_treats_a_non_email_identifier_as_a_username(self):
         resp = post_json(
             self.client,
             "/api/auth/login/",
-            {"email": "abc@gmail", "password": "pw123456"},
+            {"identifier": "abc@gmail", "password": "pw123456"},
+        )
+        self.assertEqual(resp.status_code, 401)
+        self.assertIn("No matching Fena Tulabe account", resp.json()["error"])
+
+    def test_login_requires_an_identifier(self):
+        resp = post_json(
+            self.client,
+            "/api/auth/login/",
+            {"identifier": "  ", "password": "pw123456"},
         )
         self.assertEqual(resp.status_code, 400)
-        self.assertIn("valid email", resp.json()["error"])
+        self.assertIn("username or email", resp.json()["error"])
+
+
+@override_settings(
+    EMAIL_DNS_CHECK=False,
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "input-validation-tests"}},
+)
+class InputValidationTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user = make_user(email="profile@example.com")
+        self.client.force_login(self.user)
+        session = self.client.session
+        session["fena_password_at"] = timezone.now().timestamp()
+        session.save()
+
+    def update_profile(self, **payload):
+        return post_json(self.client, "/api/profile/", payload)
+
+    def test_json_endpoints_reject_non_object_bodies(self):
+        endpoints = (
+            "/api/auth/login/",
+            "/api/auth/signup/",
+            "/api/auth/verify-code/",
+            "/api/auth/password-reset/",
+            "/api/auth/session/touch/",
+            "/api/vjs/apply/",
+            "/api/watchlist/add/",
+            "/api/profile/",
+            "/api/billing/checkout/",
+            "/api/bunny/webhook/",
+            "/api/legal/accept/",
+            "/api/legal/cookies/",
+            "/api/legal/account/deletion/",
+        )
+        for endpoint in endpoints:
+            for payload in ([], "text", None, 42):
+                with self.subTest(endpoint=endpoint, payload=payload):
+                    response = self.client.post(
+                        endpoint,
+                        data=json.dumps(payload),
+                        content_type="application/json",
+                    )
+                    self.assertEqual(response.status_code, 400)
+
+    def test_json_endpoints_reject_invalid_utf8(self):
+        for endpoint in ("/api/auth/login/", "/api/legal/cookies/"):
+            with self.subTest(endpoint=endpoint):
+                response = self.client.post(
+                    endpoint,
+                    data=b"\xff",
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+
+    def test_non_string_fields_return_validation_errors(self):
+        cases = (
+            ("/api/auth/login/", {"identifier": [], "password": "pw123456"}),
+            ("/api/auth/signup/", {"email": [], "password": "pw123456"}),
+            ("/api/auth/verify-code/", {"email": [], "code": []}),
+            ("/api/vjs/apply/", {"name": [], "languages": []}),
+            ("/api/watchlist/add/", {"id": []}),
+            ("/api/profile/", {"name": [], "email": []}),
+            ("/api/legal/accept/", {"scope": [], "agreements": {}}),
+            ("/api/legal/account/deletion/", {"confirmation": [], "acknowledge": True}),
+        )
+        for endpoint, payload in cases:
+            with self.subTest(endpoint=endpoint):
+                self.assertEqual(post_json(self.client, endpoint, payload).status_code, 400)
+
+    def test_session_touch_requires_a_boolean(self):
+        response = post_json(self.client, "/api/auth/session/touch/", {"watching": "false"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_login_requires_a_password_without_counting_a_failure(self):
+        response = post_json(
+            self.client,
+            "/api/auth/login/",
+            {"identifier": self.user.email, "password": []},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(LoginGuard.objects.exists())
+
+    def test_cookie_preferences_accept_only_actual_booleans(self):
+        response = post_json(
+            self.client,
+            "/api/legal/cookies/",
+            {"analytics": "true", "marketing": 1},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["preferences"]["analytics"])
+        self.assertFalse(response.json()["preferences"]["marketing"])
+
+    def test_profile_rejects_an_invalid_email(self):
+        response = self.update_profile(name="Valid Name", email="not-an-email")
+        self.assertEqual(response.status_code, 400)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "profile@example.com")
+
+    def test_profile_rejects_an_oversized_name(self):
+        response = self.update_profile(name="x" * 151, email=self.user.email)
+        self.assertEqual(response.status_code, 400)
+
+    def test_profile_rejects_an_oversized_email(self):
+        response = self.update_profile(name="Valid Name", email="x" * 255 + "@example.com")
+        self.assertEqual(response.status_code, 400)
+
+    def test_profile_rejects_a_case_insensitive_duplicate_email(self):
+        User.objects.create_user(username="other-user", email="Other@Example.com")
+        response = self.update_profile(name="Valid Name", email="other@example.com")
+        self.assertEqual(response.status_code, 400)
+
+    def test_profile_rejects_a_username_collision(self):
+        User.objects.create_user(username="taken@example.com", email="different@example.com")
+        response = self.update_profile(name="Valid Name", email="taken@example.com")
+        self.assertEqual(response.status_code, 400)
+
+    def test_profile_accepts_a_valid_update(self):
+        response = self.update_profile(name="Updated Name", email="updated@example.com")
+        self.assertEqual(response.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, "Updated Name")
+        self.assertEqual(self.user.email, "updated@example.com")
+        self.assertEqual(self.user.username, "updated@example.com")
+
+    def test_profile_preserves_a_valid_username_for_a_long_email(self):
+        email = "a" * 64 + "@" + ".".join(["b" * 50] * 3) + ".com"
+        response = self.update_profile(name="Updated Name", email=email)
+        self.assertEqual(response.status_code, 200)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, email)
+        self.assertLessEqual(len(self.user.username), 150)
+
+    def test_password_toggle_assets_are_loaded_on_site_and_admin(self):
+        site_page = self.client.get("/login.html")
+        self.assertContains(site_page, "password-toggle.js")
+        self.assertContains(site_page, "password-toggle.css")
+        admin_page = self.client.get("/admin/login/")
+        self.assertContains(admin_page, "password-toggle.js")
+        self.assertContains(admin_page, "password-toggle.css")
+        self.assertContains(admin_page, 'autocomplete="current-password"')
 
 
 @override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "email-signup-validation-tests"}})
@@ -802,6 +954,19 @@ class SignupVerificationTests(TestCase):
         self.assertNotEqual(self.verify(code).status_code, 200)
         self.assertEqual(User.objects.filter(email__iexact=user.email).count(), 1)
         self.assertEqual(user.subscriptions.count(), 1)
+
+    def test_long_valid_email_gets_a_django_sized_username(self):
+        email = "a" * 64 + "@" + ".".join(["b" * 50] * 3) + ".com"
+        self.assertEqual(self.signup(email=email).status_code, 202)
+        self.assertEqual(self.verify(email=email).status_code, 200)
+        user = User.objects.get(email=email)
+        self.assertLessEqual(len(user.username), 150)
+        login = post_json(
+            self.client,
+            "/api/auth/login/",
+            {"identifier": email, "password": "pw123456"},
+        )
+        self.assertEqual(login.status_code, 200)
 
     def test_verification_uses_submitted_details_not_signup_details(self):
         self.signup()
@@ -1267,6 +1432,144 @@ class SessionLifetimeTests(SessionAssertionsMixin, TestCase):
             response = self.client.get("/api/auth/google/callback/", {"state": saved["state"], "code": "code"})
         self.assert_cookie_age(response, settings.SESSION_COOKIE_NAME, True)
         self.assert_expiry_near(self.client.session.session_key, self.REMEMBER_AGE)
+
+
+class LoginSecurityTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user(
+            username="viewer",
+            email="viewer@example.com",
+            password="pw123456",
+        )
+
+    def attempt(self, identifier=None, password="wrong-password", client=None, **extra):
+        body = {
+            "identifier": identifier,
+            "password": password,
+            **extra,
+        }
+        return post_json(client or self.client, "/api/auth/login/", body)
+
+    def account_guard(self):
+        return LoginGuard.objects.get(scope=LoginGuard.Scope.ACCOUNT, user=self.user)
+
+    def lock_account(self):
+        for _ in range(settings.LOGIN_FAILURE_LIMIT):
+            response = self.attempt(self.user.email)
+        self.assertEqual(response.status_code, 429)
+        return self.account_guard()
+
+    def test_username_email_and_case_variants_can_sign_in(self):
+        for identifier in ("viewer", "VIEWER", "viewer@example.com", "VIEWER@EXAMPLE.COM"):
+            with self.subTest(identifier=identifier):
+                client = Client()
+                response = self.attempt(identifier, password="pw123456", client=client)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(client.session["_auth_user_id"], str(self.user.pk))
+
+    def test_legacy_email_field_still_signs_in(self):
+        response = post_json(
+            self.client,
+            "/api/auth/login/",
+            {"email": self.user.email, "password": "pw123456"},
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_five_failures_lock_both_username_and_email_and_email_once(self):
+        for index, remaining in ((0, 4), (1, 3), (2, 2), (3, 1)):
+            identifier = self.user.username if index % 2 == 0 else self.user.email.upper()
+            response = self.attempt(identifier)
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.json()["remaining"], remaining)
+            if remaining in (1, 2):
+                self.assertIn(f"{remaining} attempt(s) remain", response.json()["error"])
+        self.assertEqual(len(mail.outbox), 0)
+
+        response = self.attempt(self.user.email)
+        self.assertEqual(response.status_code, 429)
+        payload = response.json()
+        guard = self.account_guard()
+        self.assertEqual(payload["code"], "login_locked")
+        self.assertEqual(payload["scope"], LoginGuard.Scope.ACCOUNT)
+        self.assertEqual(payload["locked_until"], guard.locked_until.isoformat())
+        self.assertEqual(response["Retry-After"], str(payload["retry_after"]))
+        self.assertAlmostEqual(payload["retry_after"], settings.LOGIN_LOCKOUT_MINUTES * 60, delta=2)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertEqual(guard.failures, settings.LOGIN_FAILURE_LIMIT)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.user.email])
+
+        self.assertEqual(self.attempt(self.user.username, password="pw123456").status_code, 429)
+        self.assertEqual(self.attempt(self.user.email).status_code, 429)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_expired_lockout_starts_a_fresh_failure_window(self):
+        guard = self.lock_account()
+        LoginGuard.objects.filter(pk=guard.pk).update(locked_until=timezone.now() - timedelta(seconds=1))
+        response = self.attempt(self.user.email)
+        self.assertEqual(response.status_code, 401)
+        guard.refresh_from_db()
+        self.assertEqual(guard.failures, 1)
+        self.assertIsNone(guard.locked_until)
+        self.assertEqual(self.attempt(self.user.username, password="pw123456").status_code, 200)
+        guard.refresh_from_db()
+        self.assertEqual(guard.failures, 0)
+
+    def test_success_resets_account_and_network_failure_counters(self):
+        for _ in range(settings.LOGIN_FAILURE_LIMIT - 1):
+            self.assertEqual(self.attempt(self.user.email).status_code, 401)
+        self.assertEqual(self.attempt(self.user.username, password="pw123456").status_code, 200)
+        self.assertEqual(self.account_guard().failures, 0)
+        network = LoginGuard.objects.get(scope=LoginGuard.Scope.IP)
+        self.assertEqual(network.failures, 0)
+        self.assertIsNone(network.locked_until)
+
+    @override_settings(LOGIN_IP_FAILURE_LIMIT=2)
+    def test_network_lockout_blocks_a_correct_password_without_account_email(self):
+        self.assertEqual(self.attempt("missing-one").status_code, 401)
+        response = self.attempt("missing-two")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json()["scope"], LoginGuard.Scope.IP)
+        self.assertEqual(self.attempt(self.user.email, password="pw123456").status_code, 429)
+        self.assertFalse(LoginGuard.objects.filter(scope=LoginGuard.Scope.ACCOUNT, user=self.user).exists())
+        self.assertEqual(len(mail.outbox), 0)
+
+    @override_settings(TRUSTED_PROXY_IPS={"10.0.0.1"})
+    def test_forwarded_ip_is_used_only_from_a_trusted_proxy(self):
+        from catalog.views import _client_ip
+
+        trusted = RequestFactory().get("/", REMOTE_ADDR="10.0.0.1", HTTP_X_FORWARDED_FOR="203.0.113.8, 10.0.0.1")
+        untrusted = RequestFactory().get("/", REMOTE_ADDR="127.0.0.1", HTTP_X_FORWARDED_FOR="203.0.113.9")
+        self.assertEqual(_client_ip(trusted), "203.0.113.8")
+        self.assertEqual(_client_ip(untrusted), "127.0.0.1")
+
+    def test_unverified_account_can_use_username_without_counting_a_failure(self):
+        self.user.is_active = False
+        self.user.save(update_fields=["is_active"])
+        EmailVerification.objects.create(
+            user=self.user,
+            code_hash="",
+            expires_at=timezone.now() + timedelta(minutes=10),
+        )
+        response = self.attempt(self.user.username, password="pw123456")
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(response.json()["needs_verification"])
+        self.assertEqual(response.json()["email"], self.user.email)
+        self.assertFalse(LoginGuard.objects.filter(scope=LoginGuard.Scope.ACCOUNT, user=self.user).exists())
+
+    def test_admin_action_unlocks_a_guard(self):
+        guard = self.lock_account()
+        staff = User.objects.create_user(username="staff", is_staff=True, password="pw123456")
+        request = RequestFactory().post("/admin/")
+        request.user = staff
+        request.session = {}
+        request._messages = FallbackStorage(request)
+        model_admin = admin.site._registry[LoginGuard]
+        model_admin.unlock_selected(request, LoginGuard.objects.filter(pk=guard.pk))
+        guard.refresh_from_db()
+        self.assertEqual(guard.failures, 0)
+        self.assertIsNone(guard.locked_until)
 
 
 class RememberMeFlowTests(SessionAssertionsMixin, TestCase):

@@ -129,6 +129,16 @@ SESSION_REMEMBER_DAYS = 30
 # sign-in beyond the limit ends the session that has been unused the longest.
 MAX_SIGNED_IN_DEVICES = int(os.getenv("MAX_SIGNED_IN_DEVICES", "5"))
 
+LOGIN_FAILURE_LIMIT = max(1, int(os.getenv("LOGIN_FAILURE_LIMIT", "5")))
+LOGIN_LOCKOUT_MINUTES = max(1, int(os.getenv("LOGIN_LOCKOUT_MINUTES", "15")))
+LOGIN_IP_FAILURE_LIMIT = max(1, int(os.getenv("LOGIN_IP_FAILURE_LIMIT", "20")))
+LOGIN_IP_LOCKOUT_MINUTES = max(1, int(os.getenv("LOGIN_IP_LOCKOUT_MINUTES", "15")))
+TRUSTED_PROXY_IPS = {
+    value.strip()
+    for value in os.getenv("TRUSTED_PROXY_IPS", "").split(",")
+    if value.strip()
+}
+
 # Sign in with Google (server-side OAuth). Create an OAuth client at
 # https://console.cloud.google.com/apis/credentials and register
 # <site>/api/auth/google/callback/ as an authorized redirect URI.
@@ -195,6 +205,8 @@ JAZZMIN_SETTINGS = {
     "site_brand": "Fena Tulabe",
     "welcome_sign": "Welcome to Fena Tulabe",
     "copyright": "Fena Tulabe",
+    "custom_css": "password-toggle.css",
+    "custom_js": "password-toggle.js",
     "search_model": ["catalog.Movie"],
     "topmenu_links": [
         # Opens the public site exactly as viewers get it, in a new tab.

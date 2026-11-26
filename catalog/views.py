@@ -35,7 +35,7 @@ from django.views.decorators.http import require_GET, require_POST, require_http
 from legal import services as legal_services
 from legal.services import LegalConsentError
 
-from . import billing, bunny, pesapal
+from . import billing, bunny, login_security, pesapal
 from .email_validation import EmailValidationError, validate_signup_email
 from .middleware import enforce_device_limit, requires_reauthentication
 from .models import (
@@ -87,8 +87,12 @@ def reauth_required(view):
 
 
 def _client_ip(request):
-    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    return forwarded.split(",")[0].strip() or request.META.get("REMOTE_ADDR", "unknown")
+    remote = (request.META.get("REMOTE_ADDR") or "").strip()
+    if remote in settings.TRUSTED_PROXY_IPS:
+        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
+        if forwarded.strip():
+            return forwarded.split(",")[0].strip() or remote
+    return remote or "unknown"
 
 
 def _throttled(scope, key, limit, window_seconds):
@@ -106,7 +110,7 @@ def _throttled(scope, key, limit, window_seconds):
 
 def _apply_referral(user, code):
     """Attach an invite referral once the invitee has proven the address is real."""
-    if not code or Referral.objects.filter(invitee=user).exists():
+    if not isinstance(code, str) or not code or len(code) > 16 or Referral.objects.filter(invitee=user).exists():
         return
     profile = ReferralProfile.objects.filter(code=code.upper()).first()
     if profile is None or profile.user_id == user.pk:
@@ -223,7 +227,7 @@ def movie_list(request):
     tag = request.GET.get("tag")
     kind = request.GET.get("type")
     vj_slug = (request.GET.get("vj") or "").strip()
-    query = (request.GET.get("q") or "").strip().lower()
+    query = (request.GET.get("q") or "").strip().lower()[:100]
     if kind in {Movie.Kind.MOVIE, Movie.Kind.SERIES}:
         movies = movies.filter(kind=kind)
     if vj_slug:
@@ -332,7 +336,7 @@ def vj_list(request):
     vjs = VJ.objects.filter(status=VJ.Status.APPROVED).annotate(
         movie_count=Count("movies", filter=Q(movies__is_published=True))
     )
-    query = (request.GET.get("q") or "").strip().lower()
+    query = (request.GET.get("q") or "").strip().lower()[:100]
     payload = [vj.to_api(movie_count=vj.movie_count) for vj in vjs]
     if query:
         payload = [
@@ -370,12 +374,12 @@ def vj_apply(request):
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
-    name = (data.get("name") or "").strip()
+    name = _string_field(data, "name")
     if len(name) < 2 or len(name) > 120:
         return _json_error("Enter the name viewers should see (2-120 characters).")
-    location = (data.get("location") or "").strip()[:120]
-    bio = (data.get("bio") or "").strip()[:2000]
-    photo = (data.get("photo") or "").strip()
+    location = _string_field(data, "location")[:120]
+    bio = _string_field(data, "bio")[:2000]
+    photo = _string_field(data, "photo")
     if photo:
         if len(photo) > 200:
             return _json_error("Photo URL is too long.")
@@ -417,13 +421,13 @@ def bunny_webhook(request):
         provided = request.headers.get("Authorization") or request.GET.get("secret") or ""
         if provided != secret and provided != f"Bearer {secret}":
             return _json_error("Unauthorized webhook.", 401)
-    try:
-        payload = json.loads(request.body.decode("utf-8") or "{}")
-    except json.JSONDecodeError:
+    payload = _json_body(request)
+    if payload is None:
         return _json_error("Invalid JSON.")
     video_id = payload.get("VideoGuid") or payload.get("guid") or payload.get("VideoId")
-    if not video_id:
-        return _json_error("Missing video id.")
+    if not isinstance(video_id, str) or not video_id.strip() or len(video_id.strip()) > 64:
+        return _json_error("Missing or invalid video id.")
+    video_id = video_id.strip()
     try:
         movie = Movie.objects.get(bunny_video_id=video_id)
     except Movie.DoesNotExist:
@@ -444,9 +448,15 @@ def bunny_webhook(request):
 
 def _json_body(request):
     try:
-        return json.loads(request.body.decode("utf-8") or "{}")
-    except json.JSONDecodeError:
+        payload = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _string_field(data, key):
+    value = data.get(key)
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _me(user):
@@ -472,8 +482,15 @@ def me(request):
 def session_touch(request):
     if not request.user.is_authenticated:
         return JsonResponse({"error": "Your session has ended. Sign in to continue.", "expired": True}, status=401)
-    data = _json_body(request)
-    watching = True if data is None else bool(data.get("watching", True))
+    if not request.body or (request.content_type == "multipart/form-data" and not request.POST):
+        data = {}
+    else:
+        data = _json_body(request)
+    if data is None:
+        return _json_error("Invalid JSON.")
+    watching = data.get("watching", True)
+    if not isinstance(watching, bool):
+        return _json_error("Watching status must be true or false.")
     return JsonResponse({"ok": True, "watching": watching})
 
 
@@ -485,7 +502,7 @@ def email_check(request):
         return _json_error("Invalid JSON.")
     if _throttled("email-check-ip", _client_ip(request), 30, 60):
         return _json_error("Too many email checks. Wait a moment and try again.", 429)
-    email = (data.get("email") or "").strip()
+    email = _string_field(data, "email")
     if not email:
         return _json_error("Email is required.")
     try:
@@ -504,8 +521,8 @@ def signup(request):
         "signup-ip", _client_ip(request), settings.EMAIL_SIGNUP_RATE_PER_HOUR, 3600
     ):
         return _json_error("Too many sign-up attempts from this network. Try again later.", 429)
-    email = (data.get("email") or "").strip().lower()
-    password = data.get("password") or ""
+    email = _string_field(data, "email").lower()
+    password = _string_field(data, "password")
     if not email:
         return _json_error("Email is required.")
     try:
@@ -522,7 +539,9 @@ def signup(request):
         )
     except LegalConsentError as exc:
         return _json_error(str(exc))
-    invite_code = (data.get("ref") or "").strip().upper()
+    invite_code = _string_field(data, "ref").upper()
+    if len(invite_code) > 16:
+        return _json_error("Invite codes must be 16 characters or fewer.")
     referral_profile = None
     if invite_code:
         referral_profile = ReferralProfile.objects.filter(code=invite_code).first()
@@ -554,37 +573,126 @@ def signup(request):
     )
 
 
+def _login_account(identifier):
+    exact_username = User.objects.filter(username=identifier).first()
+    if exact_username is not None:
+        return exact_username
+    return (
+        User.objects.filter(Q(username__iexact=identifier) | Q(email__iexact=identifier))
+        .order_by("pk")
+        .first()
+    )
+
+
+def _login_locked_response(state):
+    retry_after = state["retry_after"]
+    response = JsonResponse(
+        {
+            "error": (
+                "Sign-in is temporarily locked after too many unsuccessful attempts. "
+                f"Try again in {retry_after} seconds, or reset your password."
+            ),
+            "code": "login_locked",
+            "retry_after": retry_after,
+            "locked_until": state["locked_until"].isoformat(),
+            "scope": state["scope"],
+        },
+        status=429,
+    )
+    response["Retry-After"] = str(retry_after)
+    return response
+
+
+def _send_login_lockout_email(user, request, retry_after):
+    if user is None or not user.email:
+        return
+    base = settings.SITE_URL or request.build_absolute_uri("/").rstrip("/")
+    reset_url = f"{base}/reset-password.html"
+    minutes = max(1, (int(retry_after) + 59) // 60)
+    try:
+        send_mail(
+            subject="Fena Tulabe sign-in temporarily locked",
+            message=(
+                f"Hi {user.get_full_name() or user.username},\n\n"
+                "Sign-in to your Fena Tulabe account was temporarily locked after "
+                "too many unsuccessful password attempts. "
+                f"You can try again in about {minutes} minute(s).\n\n"
+                f"If this was you, reset your password here:\n{reset_url}\n\n"
+                "If you did not make these attempts, reset your password now to secure "
+                "your account. This link opens the password-reset page."
+            ),
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[user.email],
+        )
+    except Exception:
+        logger.exception("Login lockout email failed for user %s", user.pk)
+
+
+@never_cache
 @require_http_methods(["POST"])
 def login_view(request):
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
-    email = (data.get("email") or "").strip().lower()
-    try:
-        validate_email(email)
-    except ValidationError:
-        return _json_error("Enter a valid email address, like you@example.com.")
-    user = authenticate(request, username=email, password=data.get("password") or "")
-    if user is None:
+    identifier = (
+        _string_field(data, "identifier")
+        or _string_field(data, "email")
+        or _string_field(data, "username")
+    )
+    if not identifier:
+        return _json_error("Enter your username or email address.")
+    if len(identifier) > 254:
+        return _json_error("Enter a valid username or email address.")
+    password = _string_field(data, "password")
+    if not password:
+        return _json_error("Enter your password.")
+    ip_address = _client_ip(request)
+    user = _login_account(identifier)
+    locked = login_security.check(identifier, ip_address, user=user)
+    if locked is not None:
+        return _login_locked_response(locked)
+    authenticated_user = authenticate(
+        request,
+        username=user.username if user is not None else identifier,
+        password=password,
+    )
+    if authenticated_user is None:
         pending = (
             EmailVerification.objects.filter(
-                user__email=email, user__is_active=False, verified_at__isnull=True
+                user=user,
+                user__is_active=False,
+                verified_at__isnull=True,
             )
             .select_related("user")
             .first()
+            if user is not None
+            else None
         )
-        if pending is not None and pending.user.check_password(data.get("password") or ""):
+        if pending is not None and pending.user.check_password(password):
             return JsonResponse(
                 {
                     "error": "Verify your email before logging in using the code we sent you.",
                     "needs_verification": True,
+                    "email": pending.user.email,
                 },
                 status=403,
             )
-        return _json_error("No matching Fena Tulabe account. Check your details or sign up.", 401)
+        state = login_security.record_failure(identifier, ip_address, user=user)
+        if state["locked"]:
+            if state["newly_locked"] and state["scope"] == "account":
+                _send_login_lockout_email(user, request, state["retry_after"])
+            return _login_locked_response(state)
+        message = "No matching Fena Tulabe account. Check your details or sign up."
+        if state["failures"] >= 3:
+            message += f" {state['remaining']} attempt(s) remain before a temporary lockout."
+        return JsonResponse(
+            {"error": message, "remaining": state["remaining"]},
+            status=401,
+        )
     request.fena_remember_login = data.get("remember") is True
-    login(request, user)
-    return JsonResponse(_me(user))
+    login(request, authenticated_user)
+    login_security.record_success(identifier, ip_address, user=authenticated_user)
+    return JsonResponse(_me(authenticated_user))
 
 
 @never_cache
@@ -599,7 +707,7 @@ def reauth(request):
         "reauth-user", request.user.pk, 5, 300
     ):
         return _json_error("Too many attempts. Wait a few minutes and try again.", 429)
-    if not request.user.check_password(data.get("password") or ""):
+    if not request.user.check_password(_string_field(data, "password")):
         return _json_error("That password isn't correct.", 403)
     request.session["fena_password_at"] = timezone.now().timestamp()
     return JsonResponse({"ok": True})
@@ -641,13 +749,17 @@ def _verify_signup_challenge(email, code, data, request):
             if User.objects.select_for_update().filter(email__iexact=email).exists():
                 challenge.delete()
                 return _verification_error()
-            name = (data.get("name") or "").strip()
-            password = data.get("password") or ""
+            name = _string_field(data, "name")
+            password = _string_field(data, "password")
             if not name:
                 return _json_error("Enter your full name.")
+            if len(name) > 150:
+                return _json_error("Name must be 150 characters or fewer.")
             if len(password) < 6:
                 return _json_error("Password must be at least 6 characters.")
-            invite_code = (data.get("ref") or "").strip().upper()
+            invite_code = _string_field(data, "ref").upper()
+            if len(invite_code) > 16:
+                return _json_error("Invite codes must be 16 characters or fewer.")
             if invite_code:
                 profile = ReferralProfile.objects.filter(code=invite_code).first()
                 if profile is None:
@@ -666,7 +778,7 @@ def _verify_signup_challenge(email, code, data, request):
             except LegalConsentError as exc:
                 return _json_error(str(exc))
             username = email
-            if User.objects.filter(username__iexact=username).exists():
+            if len(username) > 150 or User.objects.filter(username__iexact=username).exists():
                 username = f"{email.split('@')[0][:120]}-{secrets.token_hex(2)}"
             user = User.objects.create_user(
                 username=username, email=email, password=password, first_name=name[:150]
@@ -684,7 +796,7 @@ def _verify_signup_challenge(email, code, data, request):
             except LegalConsentError as exc:
                 return _json_error(str(exc))
             challenge.delete()
-            _apply_referral(user, (data.get("ref") or "").strip().upper())
+            _apply_referral(user, _string_field(data, "ref").upper())
             billing.start_trial(user)
     except IntegrityError:
         return _verification_error()
@@ -748,8 +860,8 @@ def verify_email_code(request):
         return _json_error("Invalid JSON.")
     if _throttled("verify-ip", _client_ip(request), 30, 3600):
         return _json_error("Too many verification attempts. Try again later.", 429)
-    email = (data.get("email") or "").strip().lower()
-    code = (data.get("code") or "").strip()
+    email = _string_field(data, "email").lower()
+    code = _string_field(data, "code")
     if not email or not code:
         return _json_error("Email and code are required.")
     if len(code) != 6 or not code.isdigit():
@@ -800,8 +912,8 @@ def verify_email(request):
         return _json_error("Invalid JSON.")
     if _throttled("verify-ip", _client_ip(request), 30, 3600):
         return _json_error("Too many verification attempts. Try again later.", 429)
-    email = (data.get("email") or "").strip().lower()
-    code = (data.get("code") or "").strip()
+    email = _string_field(data, "email").lower()
+    code = _string_field(data, "code")
     if not email or not code:
         return _json_error("Email and code are required.")
     if len(code) != 6 or not code.isdigit():
@@ -822,7 +934,7 @@ def verify_email_resend(request):
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
-    email = (data.get("email") or "").strip().lower()
+    email = _string_field(data, "email").lower()
     if not email:
         return _json_error("Email is required.")
     try:
@@ -926,8 +1038,9 @@ def google_callback(request):
             timeout=15,
         )
         token_response.raise_for_status()
-        access_token = token_response.json().get("access_token")
-        if not access_token:
+        token_payload = token_response.json()
+        access_token = token_payload.get("access_token") if isinstance(token_payload, dict) else None
+        if not isinstance(access_token, str) or not access_token:
             raise ValueError("no access token in response")
         profile_response = requests.get(
             GOOGLE_USERINFO_URL,
@@ -936,14 +1049,22 @@ def google_callback(request):
         )
         profile_response.raise_for_status()
         profile = profile_response.json()
+        if not isinstance(profile, dict):
+            raise ValueError("invalid Google profile response")
     except (requests.RequestException, ValueError) as exc:
         return _google_error(f"token exchange failed: {exc}")
 
-    email = (profile.get("email") or "").strip().lower()
+    raw_email = profile.get("email")
+    email = raw_email.strip().lower() if isinstance(raw_email, str) else ""
     verified = profile.get("email_verified")
-    if not email or not (verified is True or str(verified).lower() == "true"):
+    if not email or len(email) > 254 or not (verified is True or str(verified).lower() == "true"):
         return _google_error("Google account has no verified email")
-    name = (profile.get("name") or profile.get("given_name") or email.split("@")[0]).strip()[:150]
+    try:
+        validate_email(email)
+    except ValidationError:
+        return _google_error("Google account has an invalid email")
+    raw_name = profile.get("name") or profile.get("given_name")
+    name = (raw_name.strip() if isinstance(raw_name, str) else email.split("@")[0])[:150]
 
     SignupChallenge.objects.filter(email_key=_signup_email_key(email)).delete()
     user = User.objects.filter(email__iexact=email).order_by("id").first()
@@ -997,7 +1118,7 @@ def complete_google_signup(request):
             created = user is None
             if created:
                 username = email
-                if User.objects.filter(username__iexact=username).exists():
+                if len(username) > 150 or User.objects.filter(username__iexact=username).exists():
                     username = f"{email.split('@')[0][:120]}-{secrets.token_hex(2)}"
                 user = User.objects.create_user(username=username, email=email, password=None, first_name=name)
                 legal_services.record_acceptances(
@@ -1123,13 +1244,17 @@ def password_reset_request(request):
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
-    email = (data.get("email") or "").strip().lower()
+    email = _string_field(data, "email").lower()
     if not email:
         return _json_error("Email is required.")
     # Always answer identically so this endpoint can't be used to enumerate accounts.
     generic = JsonResponse({"ok": True})
     try:
-        user = User.objects.get(email=email)
+        validate_email(email)
+    except ValidationError:
+        return generic
+    try:
+        user = User.objects.get(email__iexact=email)
     except (User.DoesNotExist, User.MultipleObjectsReturned):
         return generic
     uid = urlsafe_base64_encode(force_bytes(user.pk))
@@ -1162,9 +1287,9 @@ def password_reset_confirm(request):
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
-    uid = (data.get("uid") or "").strip()
-    token = (data.get("token") or "").strip()
-    password = data.get("password") or ""
+    uid = _string_field(data, "uid")
+    token = _string_field(data, "token")
+    password = _string_field(data, "password")
     if len(password) < 6:
         return _json_error("Password must be at least 6 characters.")
     try:
@@ -1196,8 +1321,11 @@ def watchlist_add(request):
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
+    slug = _string_field(data, "id")
+    if not slug or len(slug) > 50:
+        return _json_error("Choose a valid title.", 400)
     try:
-        movie = Movie.objects.get(slug=data.get("id"), is_published=True)
+        movie = Movie.objects.get(slug=slug, is_published=True)
     except Movie.DoesNotExist:
         return _json_error("Title not found.", 404)
     _, created = WatchlistItem.objects.get_or_create(user=request.user, movie=movie)
@@ -1220,17 +1348,28 @@ def profile_update(request):
     data = _json_body(request)
     if data is None:
         return _json_error("Invalid JSON.")
-    name = (data.get("name") or "").strip()
-    email = (data.get("email") or "").strip().lower()
+    name = _string_field(data, "name")
+    email = _string_field(data, "email").lower()
     if not name or not email:
         return _json_error("Name and email are required.")
-    if User.objects.filter(email=email).exclude(pk=request.user.pk).exists():
+    if len(name) > 150:
+        return _json_error("Name must be 150 characters or fewer.")
+    if len(email) > 254:
+        return _json_error("Email must be 254 characters or fewer.")
+    try:
+        validate_email(email)
+    except ValidationError:
+        return _json_error("Enter a valid email address, like you@example.com.")
+    if User.objects.filter(
+        Q(email__iexact=email) | Q(username__iexact=email)
+    ).exclude(pk=request.user.pk).exists():
         return _json_error("That email already has a Fena Tulabe account.")
     user = request.user
     email_changed = user.email.lower() != email
     user.first_name = name
     user.email = email
-    user.username = email
+    if len(email) <= 150:
+        user.username = email
     user.save(update_fields=["first_name", "email", "username"])
     if "marketing_emails" in data:
         legal_services.set_marketing_emails(user, data.get("marketing_emails") is True)
@@ -1297,7 +1436,7 @@ def billing_checkout(request):
     if data is None:
         return _json_error("Invalid JSON.")
     try:
-        plan = Plan.objects.get(code=(data.get("plan") or "").strip(), is_active=True)
+        plan = Plan.objects.get(code=_string_field(data, "plan"), is_active=True)
     except Plan.DoesNotExist:
         return _json_error("Choose one of the listed plans.", 404)
     user = request.user

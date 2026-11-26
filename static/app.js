@@ -632,7 +632,7 @@ function renderNavbar(page) {
 
   const searchForm = `
     <form class="nav-search" action="search.html">
-      <input name="q" placeholder="Search titles" value="${page === "search" ? qs("q") || "" : ""}">
+      <input name="q" type="search" maxlength="100" placeholder="Search titles" value="${escapeHtml(page === "search" ? qs("q") || "" : "")}">
       <button type="submit" aria-label="Search"><i class="fas fa-search"></i></button>
     </form>`;
 
@@ -1611,14 +1611,47 @@ async function renderBecomeVj() {
       .split(",")
       .map((language) => language.trim())
       .filter(Boolean);
+    const name = fields.name.value.trim();
+    const location = fields.location.value.trim();
+    const bio = fields.bio.value.trim();
+    const photo = fields.photo.value.trim();
+    if (name.length < 2 || name.length > 120) {
+      showMessage("vjMsg", "Enter a display name between 2 and 120 characters.", "error");
+      fields.name.focus();
+      return;
+    }
+    if (!languages.length) {
+      showMessage("vjMsg", "Add at least one language you work in.", "error");
+      fields.languages.focus();
+      return;
+    }
+    if (languages.length > 8 || languages.some((language) => language.length > 40)) {
+      showMessage("vjMsg", "Add up to 8 languages, each no longer than 40 characters.", "error");
+      fields.languages.focus();
+      return;
+    }
+    if (photo) {
+      let validPhoto = false;
+      try {
+        const photoUrl = new URL(photo);
+        validPhoto = photoUrl.protocol === "http:" || photoUrl.protocol === "https:";
+      } catch (_) {
+        validPhoto = false;
+      }
+      if (!validPhoto || photo.length > 200) {
+        showMessage("vjMsg", "Enter a full http(s) photo URL no longer than 200 characters.", "error");
+        fields.photo.focus();
+        return;
+      }
+    }
     const res = await apiFetch("/vjs/apply/", {
       method: "POST",
       body: JSON.stringify({
-        name: fields.name.value.trim(),
-        location: fields.location.value.trim(),
+        name,
+        location,
         languages,
-        bio: fields.bio.value.trim(),
-        photo: fields.photo.value.trim(),
+        bio,
+        photo,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -1824,11 +1857,25 @@ async function renderProfile() {
 
   document.getElementById("profileForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const nameInput = document.getElementById("profileName");
+    const emailInput = document.getElementById("profileEmail");
+    const name = nameInput.value.trim();
+    const email = emailInput.value.trim();
+    if (!name || name.length > 150) {
+      showMessage("profileMsg", "Enter a name no longer than 150 characters.", "error");
+      nameInput.focus();
+      return;
+    }
+    if (!validEmail(email) || email.length > 254) {
+      showMessage("profileMsg", "Enter a valid email address, like you@example.com.", "error");
+      emailInput.focus();
+      return;
+    }
     const res = await apiFetch("/profile/", {
       method: "POST",
       body: JSON.stringify({
-        name: document.getElementById("profileName").value.trim(),
-        email: document.getElementById("profileEmail").value.trim(),
+        name,
+        email,
         marketing_emails: document.getElementById("profileMarketing").checked,
       }),
     });
@@ -2181,13 +2228,16 @@ function bindAuthForms() {
   } else if (qs("error") === "google") {
     showMessage(
       "authMsg",
-      "Google sign-in could not be completed. Please try again or use your email and password.",
+      "Google sign-in could not be completed. Please try again or use your username or email and password.",
     );
   }
   const login = document.getElementById("loginForm");
   if (login) {
     const google = document.querySelector('.auth-card a.btn-google');
     const remember = document.getElementById("remember");
+    const submitButton = login.querySelector('button[type="submit"]');
+    let lockTimer = null;
+    const formatRetry = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
     if (google && remember) {
       const updateGoogleRemember = () => {
         const url = new URL(google.href, location.href);
@@ -2199,12 +2249,17 @@ function bindAuthForms() {
     }
     login.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const emailInput = document.getElementById("email");
+      const identifierInput = document.getElementById("identifier");
       const passwordInput = document.getElementById("password");
-      const email = emailInput.value.trim();
-      if (!validEmail(email)) {
-        showMessage("authMsg", "Enter a valid email address, like you@example.com.");
-        emailInput.focus();
+      const identifier = identifierInput.value.trim();
+      if (!identifier) {
+        showMessage("authMsg", "Enter your username or email address.");
+        identifierInput.focus();
+        return;
+      }
+      if (identifier.length > 254) {
+        showMessage("authMsg", "Enter a valid username or email address.");
+        identifierInput.focus();
         return;
       }
       if (!passwordInput.value) {
@@ -2215,15 +2270,44 @@ function bindAuthForms() {
       const res = await apiFetch("/auth/login/", {
         method: "POST",
         body: JSON.stringify({
-          email,
+          identifier,
           password: passwordInput.value,
           remember: document.getElementById("remember").checked,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 429 && data.code === "login_locked") {
+          let retryAfter = Number(data.retry_after);
+          if (!Number.isFinite(retryAfter) || retryAfter < 0) {
+            const retryTime = new Date(data.locked_until).getTime();
+            retryAfter = Number.isFinite(retryTime)
+              ? Math.max(0, Math.ceil((retryTime - Date.now()) / 1000))
+              : 0;
+          }
+          retryAfter = Math.max(0, Math.ceil(retryAfter));
+          submitButton.disabled = true;
+          clearInterval(lockTimer);
+          const renderLock = () => {
+            if (retryAfter <= 0) {
+              clearInterval(lockTimer);
+              lockTimer = null;
+              submitButton.disabled = false;
+              submitButton.textContent = "Log in";
+              showMessage("authMsg", "You can try signing in again.", "notice");
+              return;
+            }
+            const remaining = formatRetry(retryAfter);
+            showMessage("authMsg", `Sign-in is temporarily locked. Try again in ${remaining} or reset your password.`);
+            submitButton.textContent = `Locked · ${remaining}`;
+            retryAfter -= 1;
+          };
+          renderLock();
+          lockTimer = setInterval(renderLock, 1000);
+          return;
+        }
         if (res.status === 403 && data.needs_verification) {
-          location.href = `verify-email.html?email=${encodeURIComponent(email)}`;
+          location.href = `verify-email.html?email=${encodeURIComponent(data.email || identifier)}`;
           return;
         }
         showMessage("authMsg", data.error || "Could not log you in.");
@@ -2559,6 +2643,16 @@ function bindAuthForms() {
         nameInput.focus();
         return;
       }
+      if (name.length > 150) {
+        showMessage("signupDetailsMsg", "Name must be 150 characters or fewer.");
+        nameInput.focus();
+        return;
+      }
+      if (refInput.value.trim().length > 16) {
+        showMessage("signupDetailsMsg", "Invite codes must be 16 characters or fewer.");
+        refInput.focus();
+        return;
+      }
       if (password.length < 6) {
         showMessage("signupDetailsMsg", "Password must be at least 6 characters.");
         passwordInput.focus();
@@ -2710,11 +2804,16 @@ function bindAuthForms() {
   if (forgot) {
     forgot.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const emailInput = document.getElementById("email");
+      const email = emailInput.value.trim();
+      if (!validEmail(email) || email.length > 254) {
+        showMessage("authMsg", "Enter a valid email address, like you@example.com.", "error");
+        emailInput.focus();
+        return;
+      }
       const res = await apiFetch("/auth/password-reset/", {
         method: "POST",
-        body: JSON.stringify({
-          email: document.getElementById("email").value.trim(),
-        }),
+        body: JSON.stringify({ email }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));

@@ -44,9 +44,10 @@ from .services import (
 
 def _json_body(request):
     try:
-        return json.loads(request.body.decode("utf-8") or "{}")
+        payload = json.loads(request.body.decode("utf-8") or "{}")
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _throttled(scope, request, limit=5, window=3600):
@@ -134,7 +135,7 @@ def accept_api(request):
     if data is None:
         return JsonResponse({"error": "Invalid JSON."}, status=400)
     scope = data.get("scope", "checkout")
-    if scope not in {"registration", "checkout"}:
+    if not isinstance(scope, str) or scope not in {"registration", "checkout"}:
         return JsonResponse({"error": "Unknown acceptance context."}, status=400)
     try:
         documents = record_acceptances(

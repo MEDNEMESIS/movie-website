@@ -19,11 +19,11 @@
         <form id="signupForm" novalidate>
             <div class="form-row">
                 <label for="name">Full name</label>
-                <input id="name" required autocomplete="name" placeholder="Your name">
+                <input id="name" required autocomplete="name" maxlength="150" placeholder="Your name">
             </div>
             <div class="form-row">
                 <label for="email">Email</label>
-                <input id="email" type="email" required autocomplete="email" placeholder="you@email.com">
+                <input id="email" type="email" required autocomplete="email" maxlength="254" placeholder="you@email.com">
                 <p id="emailHint" class="form-hint" aria-live="polite">A valid-looking address does not prove the mailbox exists. Entering the code proves you can access it.</p>
             </div>
             <button id="signupSendCode" class="btn ghost" type="button" style="width:100%" data-cooldown="{{ otp_resend_seconds }}">Send verification code</button>
@@ -40,16 +40,16 @@
 
             <div class="form-row">
                 <label for="ref">Invite code <span class="muted">(optional)</span></label>
-                <input id="ref" autocomplete="off" placeholder="8-character code">
+                <input id="ref" autocomplete="off" maxlength="16" placeholder="8-character code">
                 <p class="form-hint">Have a friend's code? You'll get 20% off your first month on the monthly plan.</p>
             </div>
             <div class="form-row">
                 <label for="password">Password</label>
-                <input id="password" type="password" required autocomplete="new-password">
+                <input id="password" type="password" autocomplete="new-password" minlength="6" required>
             </div>
             <div class="form-row">
                 <label for="confirm">Confirm password</label>
-                <input id="confirm" type="password" required autocomplete="new-password">
+                <input id="confirm" type="password" autocomplete="new-password" minlength="6" required>
             </div>
             <div class="form-row signup-legal">
                 <p class="form-hint">Required agreements</p>

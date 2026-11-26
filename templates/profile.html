@@ -16,11 +16,11 @@
             <form id="profileForm">
                 <div class="form-row">
                     <label for="profileName">Name</label>
-                    <input id="profileName" required>
+                    <input id="profileName" autocomplete="name" maxlength="150" required>
                 </div>
                 <div class="form-row">
                     <label for="profileEmail">Email</label>
-                    <input id="profileEmail" type="email" required>
+                    <input id="profileEmail" type="email" autocomplete="email" maxlength="254" required>
                 </div>
                 <label class="legal-checkbox optional" for="profileMarketing">
                     <input id="profileMarketing" type="checkbox">
@@ -78,7 +78,7 @@
             <p class="muted">This cannot be undone. Your sign-in sessions will end and direct identifiers will be removed or anonymised. Pending payment processing is not automatically cancelled.</p>
             <div class="form-row">
                 <label for="deleteConfirmation">Type DELETE to continue</label>
-                <input id="deleteConfirmation" autocomplete="off" required placeholder="DELETE">
+                <input id="deleteConfirmation" autocomplete="off" maxlength="16" required placeholder="DELETE">
             </div>
             <label class="legal-checkbox" for="deleteAcknowledge">
                 <input id="deleteAcknowledge" type="checkbox" required>

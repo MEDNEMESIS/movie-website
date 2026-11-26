@@ -20,6 +20,7 @@ from .models import (
     CastMember,
     EmailVerification,
     Episode,
+    LoginGuard,
     Movie,
     MovieDownload,
     Payment,
@@ -474,6 +475,27 @@ class ReferralAdmin(admin.ModelAdmin):
     search_fields = ("inviter__email", "inviter__username", "invitee__email", "invitee__username")
     date_hierarchy = "created_at"
     readonly_fields = ("created_at",)
+
+
+@admin.register(LoginGuard)
+class LoginGuardAdmin(admin.ModelAdmin):
+    list_display = ("scope", "user", "failures", "locked_until", "updated_at")
+    list_filter = ("scope",)
+    search_fields = ("user__email", "user__username")
+    readonly_fields = ("scope", "key", "user", "failures", "locked_until", "updated_at")
+    actions = ["unlock_selected"]
+    list_select_related = ("user",)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.action(description="Unlock selected login guards")
+    def unlock_selected(self, request, queryset):
+        updated = queryset.update(failures=0, locked_until=None, updated_at=timezone.now())
+        messages.success(request, f"Unlocked {updated} login guard(s).")
 
 
 @admin.register(UserDevice)

@@ -12,15 +12,15 @@
             <div id="contactMsg" class="form-success"></div>
             <div class="form-row">
                 <label for="cname">Name</label>
-                <input id="cname" required>
+                <input id="cname" autocomplete="name" maxlength="150" required>
             </div>
             <div class="form-row">
                 <label for="cemail">Email</label>
-                <input id="cemail" type="email" required>
+                <input id="cemail" type="email" autocomplete="email" maxlength="254" required>
             </div>
             <div class="form-row">
                 <label for="cmsg">Message</label>
-                <textarea id="cmsg" required></textarea>
+                <textarea id="cmsg" maxlength="5000" required></textarea>
             </div>
             <button class="btn" type="submit">Send</button>
         </form>

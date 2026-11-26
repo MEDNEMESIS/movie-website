@@ -1376,9 +1376,8 @@ body.light-mode .footer-top-btn {
   place-items: center;
   padding: 40px 16px;
   background:
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.55), rgba(21, 21, 21, 0.88)),
-    url("https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1600&q=80")
-      center/cover;
+    radial-gradient(circle at 18% 18%, rgba(77, 191, 0, 0.18), transparent 38%),
+    linear-gradient(135deg, #111 0%, #1b1b1b 55%, #0b0b0b 100%);
 }
 
 .auth-card {
@@ -2062,9 +2061,8 @@ body.light-mode .reauth-dialog input {
 
 body.light-mode .auth-wrap {
   background:
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.5), rgba(244, 244, 244, 0.86)),
-    url("https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1600&q=80")
-      center/cover;
+    radial-gradient(circle at 18% 18%, rgba(77, 191, 0, 0.14), transparent 38%),
+    linear-gradient(135deg, #f7f7f7 0%, #ececec 55%, #f4f4f4 100%);
 }
 
 body.light-mode .auth-card {
