@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+
+{% block title %}Your agreements | Fena Tulabe{% endblock %}
+{% block page %}legal-agreements{% endblock %}
+{% block body_class %}legal-body{% endblock %}
+
+{% block content %}
+<div class="page legal-page">
+    <header class="legal-hero compact">
+        <span class="legal-eyebrow">Account records</span>
+        <h1>Your agreements</h1>
+        <p>Accept the current required versions and review the acceptance history connected to your account.</p>
+    </header>
+
+    {% if messages %}
+    <div class="legal-messages" aria-live="polite">
+        {% for message in messages %}<p class="legal-notice {{ message.tags }}">{{ message }}</p>{% endfor %}
+    </div>
+    {% endif %}
+
+    <section class="legal-acceptance-panel">
+        <div class="legal-section-heading">
+            <div>
+                <span class="legal-eyebrow">Required action</span>
+                <h2>{% if pending %}Review updated agreements{% else %}You are up to date{% endif %}</h2>
+            </div>
+        </div>
+        {% if pending %}
+        <p class="muted">Each box records your acceptance of the exact version linked below. You must confirm that you are at least 18 years old.</p>
+        <form method="post" class="legal-acceptance-form">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ next_url }}">
+            {% for document in pending %}
+            <label class="legal-acceptance-item" for="agreement_{{ document.document_type.code }}">
+                <input id="agreement_{{ document.document_type.code }}" type="checkbox" name="agreement_{{ document.document_type.code }}" value="{{ document.version }}" required>
+                <span>
+                    <strong>{{ document.document_type.name }} <small>v{{ document.version }}</small></strong>
+                    <span>{{ document.summary }}</span>
+                    <a href="/legal/{{ document.document_type.code }}/" target="_blank" rel="noopener">Read the full agreement <i class="fas fa-external-link-alt"></i></a>
+                    {% if document.document_type.code == "age-policy" %}<em>By checking this box, you confirm that you are 18 or older.</em>{% endif %}
+                </span>
+            </label>
+            {% endfor %}
+            <button class="btn" type="submit">Accept and continue <i class="fas fa-arrow-right"></i></button>
+        </form>
+        {% else %}
+        <div class="legal-notice success"><i class="fas fa-check-circle"></i> No required agreement updates are waiting for acceptance.</div>
+        {% endif %}
+    </section>
+
+    <section class="legal-history-panel">
+        <div class="legal-section-heading">
+            <div>
+                <span class="legal-eyebrow">Audit trail</span>
+                <h2>Acceptance history</h2>
+            </div>
+            <a class="btn ghost btn-sm" href="{% url 'legal:index' %}">Browse all documents</a>
+        </div>
+        <div class="legal-table-wrap">
+            <table class="legal-table">
+                <thead>
+                    <tr><th>Agreement</th><th>Version</th><th>Accepted</th><th>Source</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                    {% for acceptance in history %}
+                    <tr>
+                        <td>{{ acceptance.accepted_title }}</td>
+                        <td>v{{ acceptance.accepted_version }}</td>
+                        <td>{{ acceptance.accepted_at|date:"d M Y, H:i" }}</td>
+                        <td>{{ acceptance.get_source_display }}</td>
+                        <td><span class="legal-status {{ acceptance.status }}">{{ acceptance.get_status_display }}</span></td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="5" class="muted">No acceptances have been recorded yet.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+{% endblock %}

@@ -4,6 +4,8 @@ from django.http import Http404
 from django.shortcuts import redirect, render
 from django.views.decorators.csrf import ensure_csrf_cookie
 
+from legal import services as legal_services
+
 PAGES = {
     "index",
     "landing",
@@ -53,10 +55,21 @@ def serve_frontend(request, page="index.html"):
     if name not in PAGES:
         raise Http404()
     authed = request.user.is_authenticated
+    registration_documents = legal_services.registration_documents()
+    checkout_documents = legal_services.checkout_documents()
     context = {
         "google_enabled": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
         "otp_minutes": settings.EMAIL_OTP_MINUTES,
         "otp_resend_seconds": settings.EMAIL_OTP_RESEND_SECONDS,
+        "legal_registration": registration_documents,
+        "legal_checkout": checkout_documents,
+        "legal_registration_data": [
+            legal_services.document_payload(document) for document in registration_documents
+        ],
+        "legal_checkout_data": [
+            legal_services.document_payload(document) for document in checkout_documents
+        ],
+        "legal_pending": legal_services.pending_documents(request.user, "registration") if authed else [],
     }
     if name == "index" and not authed:
         return render(request, "landing.html", context)

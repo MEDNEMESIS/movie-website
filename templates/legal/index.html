@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{% block title %}Legal centre | Fena Tulabe{% endblock %}
+{% block page %}legal{% endblock %}
+{% block body_class %}legal-body{% endblock %}
+
+{% block content %}
+<div class="page legal-page">
+    <header class="legal-hero legal-directory-hero">
+        <div class="legal-hero-copy">
+            <span class="legal-eyebrow"><i class="fas fa-shield-halved" aria-hidden="true"></i> Legal centre</span>
+            <h1>Clear rules. Safer viewing.</h1>
+            <p>Understand how Fena Tulabe works, what you agree to, and how to control your data, content and payments.</p>
+            <div class="legal-hero-trust" aria-label="Legal centre features">
+                <span><i class="fas fa-file-contract" aria-hidden="true"></i> {{ documents|length }} current policies</span>
+                <span><i class="fas fa-code-commit" aria-hidden="true"></i> Version tracked</span>
+                <span><i class="fas fa-user-check" aria-hidden="true"></i> Your choices saved</span>
+            </div>
+        </div>
+        <div class="legal-hero-help">
+            <span class="legal-help-icon"><i class="fas fa-life-ring" aria-hidden="true"></i></span>
+            <strong>Not sure where to start?</strong>
+            <p>Search by topic or send a privacy, copyright or refund request.</p>
+            <a href="{% url 'legal:index' %}#legal-directory">Find a policy <i class="fas fa-arrow-down" aria-hidden="true"></i></a>
+        </div>
+    </header>
+
+    <section class="legal-actions" aria-label="Legal and privacy actions">
+        <a class="legal-action-card" href="{% url 'legal:copyright-complaint' %}">
+            <span class="legal-action-icon"><i class="fas fa-copyright" aria-hidden="true"></i></span>
+            <span class="legal-action-copy"><strong>Report a copyright issue</strong><span>Submit a rights-holder complaint for review.</span></span>
+            <i class="fas fa-arrow-right legal-action-arrow" aria-hidden="true"></i>
+        </a>
+        <a class="legal-action-card" href="{% url 'legal:request' %}">
+            <span class="legal-action-icon"><i class="fas fa-user-shield" aria-hidden="true"></i></span>
+            <span class="legal-action-copy"><strong>Privacy, deletion or refund request</strong><span>Ask for help with your data, account or payment.</span></span>
+            <i class="fas fa-arrow-right legal-action-arrow" aria-hidden="true"></i>
+        </a>
+        <button class="legal-action-card" type="button" data-cookie-settings>
+            <span class="legal-action-icon"><i class="fas fa-cookie-bite" aria-hidden="true"></i></span>
+            <span class="legal-action-copy"><strong>Cookie settings</strong><span>Choose which optional cookies may be used.</span></span>
+            <i class="fas fa-arrow-right legal-action-arrow" aria-hidden="true"></i>
+        </button>
+    </section>
+
+    <section id="legal-directory" class="legal-directory" aria-labelledby="legal-directory-title">
+        <div class="legal-section-heading">
+            <div>
+                <span class="legal-eyebrow">Current versions</span>
+                <h2 id="legal-directory-title">Agreements and policies</h2>
+            </div>
+            {% if user.is_authenticated %}
+            <a class="btn ghost btn-sm" href="{% url 'legal:agreements' %}">Acceptance history <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
+            {% endif %}
+        </div>
+
+        <div class="legal-directory-tools">
+            <label class="legal-search" for="legalSearch">
+                <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+                <span class="sr-only">Search legal policies</span>
+                <input id="legalSearch" type="search" placeholder="Search policies, payments, privacy…" autocomplete="off">
+            </label>
+            <div class="legal-filters" role="group" aria-label="Filter policies by topic">
+                <button class="is-active" type="button" data-legal-filter="all" aria-pressed="true">All</button>
+                <button type="button" data-legal-filter="account" aria-pressed="false">Account &amp; safety</button>
+                <button type="button" data-legal-filter="privacy" aria-pressed="false">Privacy</button>
+                <button type="button" data-legal-filter="payments" aria-pressed="false">Payments</button>
+                <button type="button" data-legal-filter="content" aria-pressed="false">Content rights</button>
+                <button type="button" data-legal-filter="service" aria-pressed="false">Service</button>
+            </div>
+        </div>
+        <p class="legal-results-status" id="legalResultsStatus" role="status" aria-live="polite">Showing all {{ documents|length }} policies</p>
+
+        <div class="legal-grid" aria-label="Legal documents">
+            {% for item in documents %}
+            <article class="legal-card" data-legal-card data-category="{{ item.category }}" data-search="{{ item.name|lower }} {{ item.summary|lower }}">
+                <div class="legal-card-top">
+                    <span class="legal-category"><i class="fas fa-{{ item.category_icon }}" aria-hidden="true"></i> {{ item.category_label }}</span>
+                    <span class="legal-version">v{{ item.version }}</span>
+                </div>
+                <h3><a href="{{ item.url }}">{{ item.name }}</a></h3>
+                <p>{{ item.summary }}</p>
+                <div class="legal-card-bottom">
+                    {% if item.accepted %}<span class="legal-accepted"><i class="fas fa-circle-check" aria-hidden="true"></i> Accepted</span>{% else %}<span></span>{% endif %}
+                    <a class="legal-card-link" href="{{ item.url }}">Read policy <i class="fas fa-arrow-right" aria-hidden="true"></i></a>
+                </div>
+            </article>
+            {% empty %}
+            <p class="muted">Agreements are being prepared. Please check back shortly.</p>
+            {% endfor %}
+        </div>
+        <div class="legal-empty-state" id="legalEmptyState" hidden>
+            <i class="fas fa-magnifying-glass" aria-hidden="true"></i>
+            <h3>No matching policies</h3>
+            <p>Try a broader term or choose another topic.</p>
+            <button class="btn ghost btn-sm" type="button" data-legal-reset>Clear search and filters</button>
+        </div>
+    </section>
+
+    <aside class="legal-review-note">
+        <i class="fas fa-scale-balanced" aria-hidden="true"></i>
+        <p><strong>Know your rights.</strong> These agreements do not replace any licence held by a film, series or content rights holder. Mandatory consumer and data-protection rights still apply.</p>
+    </aside>
+</div>
+{% endblock %}

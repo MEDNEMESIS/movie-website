@@ -614,6 +614,7 @@ function renderNavbar(page) {
             <span class="menu-count" data-watch-count ${WATCHLIST.length ? "" : "hidden"}>${WATCHLIST.length}</span>
           </a>
           <a href="plans.html">Plans &amp; billing</a>
+          <a href="/legal/agreements/">Agreements ${user.legal?.pending_required?.length ? `<span class="menu-count">${user.legal.pending_required.length}</span>` : ""}</a>
           <button type="button" id="logoutBtn">Log out</button>
         </div>
       </div>`
@@ -797,6 +798,25 @@ function renderFooter() {
           <a href="forgot-password.html">Help</a>
         </div>
       </div>
+      <details class="footer-legal">
+        <summary>Legal &amp; policies <i class="fas fa-chevron-down"></i></summary>
+        <nav aria-label="Legal agreements">
+          <a href="/legal/terms/">Terms &amp; Conditions</a>
+          <a href="/legal/privacy/">Privacy Policy</a>
+          <a href="/legal/copyright/">Copyright Policy</a>
+          <a href="/legal/subscriptions/">Subscription &amp; Payment</a>
+          <a href="/legal/refunds/">Refund &amp; Cancellation</a>
+          <a href="/legal/cookies/">Cookie Policy</a>
+          <a href="/legal/acceptable-use/">Acceptable Use</a>
+          <a href="/legal/age-policy/">Age Restrictions</a>
+          <a href="/legal/parental-guidance/">Parental Guidance</a>
+          <a href="/legal/account-sharing/">Account Sharing</a>
+          <a href="/legal/content-removal/">Content Removal</a>
+          <a href="/legal/service-availability/">Service Availability</a>
+          <a href="/legal/copyright-complaint/">Copyright complaint</a>
+          <a href="/legal/request/">Privacy &amp; refund requests</a>
+        </nav>
+      </details>
       <div class="footer-bottom">
         <span>© ${new Date().getFullYear()} Fena Tulabe. All rights reserved.</span>
         <span class="footer-made">Developed by Kalegga M for the love of code <i class="fas fa-code"></i></span>
@@ -1772,6 +1792,7 @@ async function renderProfile() {
   if (!user) return;
   document.getElementById("profileName").value = user.name || "";
   document.getElementById("profileEmail").value = user.email || "";
+  document.getElementById("profileMarketing").checked = user.legal?.preferences?.marketing_emails === true;
 
   const repaint = () => {
     const banner = document.getElementById("accessBanner");
@@ -1808,6 +1829,7 @@ async function renderProfile() {
       body: JSON.stringify({
         name: document.getElementById("profileName").value.trim(),
         email: document.getElementById("profileEmail").value.trim(),
+        marketing_emails: document.getElementById("profileMarketing").checked,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -1819,6 +1841,47 @@ async function renderProfile() {
     showMessage("profileMsg", "Profile saved.", "success");
     repaint();
   });
+
+  const deleteDialog = document.getElementById("deleteAccountDialog");
+  const deleteForm = document.getElementById("deleteAccountForm");
+  const deleteButton = document.getElementById("openDeleteAccount");
+  const cancelDelete = document.getElementById("cancelDeleteAccount");
+  if (deleteDialog && deleteForm && deleteButton && cancelDelete) {
+    deleteButton.addEventListener("click", () => {
+      deleteForm.reset();
+      document.getElementById("deleteAccountMsg").textContent = "";
+      deleteDialog.showModal();
+    });
+    cancelDelete.addEventListener("click", () => deleteDialog.close());
+    deleteForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const confirmation = document.getElementById("deleteConfirmation").value;
+      const acknowledge = document.getElementById("deleteAcknowledge").checked;
+      if (confirmation !== "DELETE" || !acknowledge) {
+        document.getElementById("deleteAccountMsg").textContent = "Type DELETE and confirm that you understand the consequences.";
+        return;
+      }
+      const submit = deleteForm.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      try {
+        const res = await apiFetch("/legal/account/deletion/", {
+          method: "POST",
+          body: JSON.stringify({ confirmation, acknowledge }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          document.getElementById("deleteAccountMsg").textContent = data.error || "Could not delete the account.";
+          submit.disabled = false;
+          return;
+        }
+        SESSION = null;
+        location.replace("/login.html?deleted=1");
+      } catch (error) {
+        document.getElementById("deleteAccountMsg").textContent = "Could not reach the server. Please try again.";
+        submit.disabled = false;
+      }
+    });
+  }
 }
 
 const CYCLE_LABEL = {
@@ -1852,13 +1915,26 @@ async function startCheckout(code, btn) {
   btn.disabled = true;
   btn.textContent = "Opening Pesapal…";
   try {
+    const consent = await openCheckoutLegal();
+    if (!consent) {
+      btn.disabled = false;
+      btn.textContent = label;
+      return;
+    }
     const res = await apiFetch("/billing/checkout/", {
       method: "POST",
-      body: JSON.stringify({ plan: code }),
+      body: JSON.stringify({ plan: code, ...consent }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.redirect_url) {
-      showMessage("plansMsg", data.error || "Could not start the payment. Please try again.");
+      const unavailable = data.code === "payments_unavailable";
+      showMessage(
+        "plansMsg",
+        unavailable
+          ? "Pesapal payments are still being set up. Online payments will be enabled once our Pesapal account is approved."
+          : data.error || "Could not start the payment. Please try again.",
+        unavailable ? "notice" : "error",
+      );
     } else {
       location.href = data.redirect_url;
       return;
@@ -2088,7 +2164,9 @@ async function renderPaymentReturn() {
 }
 
 function bindAuthForms() {
-  if (qs("verified") === "1") {
+  if (qs("deleted") === "1") {
+    showMessage("authMsg", "Your account has been deleted and your sessions have ended.", "success");
+  } else if (qs("verified") === "1") {
     showMessage(
       "authMsg",
       "Email verified. Log in to start watching — your free trial starts now.",
@@ -2152,7 +2230,11 @@ function bindAuthForms() {
         return;
       }
       SESSION = data;
-      location.replace(safeNext());
+      if (data.legal?.pending_required?.length) {
+        location.replace(`/legal/agreements/?next=${encodeURIComponent(safeNext())}`);
+      } else {
+        location.replace(safeNext());
+      }
     });
   }
 
@@ -2191,6 +2273,26 @@ function bindAuthForms() {
     let codeCheckSeq = 0;
 
     refInput.value = qs("ref") || "";
+    const registrationAcceptance = () => {
+      const agreements = {};
+      signup.querySelectorAll('input[name^="agreement_"]').forEach((input) => {
+        if (input.checked) agreements[input.name.slice("agreement_".length)] = input.value;
+      });
+      return {
+        agreements,
+        age_confirmed: document.getElementById("signup_age-policy")?.checked === true,
+        marketing_emails: document.getElementById("signupMarketing")?.checked === true,
+      };
+    };
+    const validateRegistrationConsent = () => {
+      const unchecked = [...signup.querySelectorAll('input[name^="agreement_"]')].find((input) => !input.checked);
+      if (unchecked) {
+        showMessage("signupDetailsMsg", "Accept the required agreements and confirm your age before continuing.");
+        unchecked.focus();
+        return false;
+      }
+      return true;
+    };
 
     const clearMessage = (id) => {
       const message = document.getElementById(id);
@@ -2365,6 +2467,7 @@ function bindAuthForms() {
       const email = emailInput.value.trim();
       if (sending || codeLocked) return;
       if (codeSent && Date.now() < cooldownUntil) return;
+      if (!validateRegistrationConsent()) return;
       if (!validEmail(email)) {
         showMessage("authMsg", "Enter a valid email address, like you@example.com.");
         emailInput.focus();
@@ -2388,7 +2491,7 @@ function bindAuthForms() {
       try {
         const res = await apiFetch("/auth/signup/", {
           method: "POST",
-          body: JSON.stringify({ email }),
+          body: JSON.stringify({ email, ...registrationAcceptance() }),
         });
         const data = await res.json().catch(() => ({}));
         if (current !== generation) return;
@@ -2427,6 +2530,7 @@ function bindAuthForms() {
     signup.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (completed || submitting) return;
+      if (!validateRegistrationConsent()) return;
       const email = emailInput.value.trim();
       const code = codeInput.value.trim();
       if (!codeSent || pendingEmail !== email) {
@@ -2481,6 +2585,7 @@ function bindAuthForms() {
             name,
             password,
             ref: refInput.value.trim(),
+            ...registrationAcceptance(),
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -2751,6 +2856,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     PAGES_WITH_MOVIES.has(page) ? fetchMovies() : Promise.resolve(),
     fetchSession(),
   ]);
+  if (SESSION?.legal?.pending_required?.length && !location.pathname.startsWith("/legal/")) {
+    const next = `${location.pathname}${location.search}${location.hash}`;
+    location.replace(`/legal/agreements/?next=${encodeURIComponent(next)}`);
+    return;
+  }
   await fetchWatchlist();
   boot();
 });

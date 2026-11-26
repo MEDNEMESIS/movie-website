@@ -32,6 +32,9 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
+from legal import services as legal_services
+from legal.services import LegalConsentError
+
 from . import billing, bunny, pesapal
 from .email_validation import EmailValidationError, validate_signup_email
 from .middleware import enforce_device_limit, requires_reauthentication
@@ -454,6 +457,7 @@ def _me(user):
         "email": user.email,
         "access": billing.access_payload(user),
         "invite_offer": Referral.invite_offer(user),
+        "legal": legal_services.legal_payload(user),
     }
 
 
@@ -510,6 +514,14 @@ def signup(request):
         return _json_error(str(exc))
     if password and len(password) < 6:
         return _json_error("Password must be at least 6 characters.")
+    try:
+        legal_services.validate_acceptance(
+            data.get("agreements"),
+            legal_services.registration_documents(),
+            age_confirmed=data.get("age_confirmed") is True,
+        )
+    except LegalConsentError as exc:
+        return _json_error(str(exc))
     invite_code = (data.get("ref") or "").strip().upper()
     referral_profile = None
     if invite_code:
@@ -606,7 +618,7 @@ def _verification_error():
     return _json_error("That code is invalid or expired. Sign up again to get a new one.", 400)
 
 
-def _verify_signup_challenge(email, code, data):
+def _verify_signup_challenge(email, code, data, request):
     now = timezone.now()
     try:
         with transaction.atomic():
@@ -645,12 +657,32 @@ def _verify_signup_challenge(email, code, data):
                         "This invite has reached its 20-friend limit. "
                         "Remove the code to create the account without it."
                     )
+            try:
+                legal_services.validate_acceptance(
+                    data.get("agreements"),
+                    legal_services.registration_documents(),
+                    age_confirmed=data.get("age_confirmed") is True,
+                )
+            except LegalConsentError as exc:
+                return _json_error(str(exc))
             username = email
             if User.objects.filter(username__iexact=username).exists():
                 username = f"{email.split('@')[0][:120]}-{secrets.token_hex(2)}"
             user = User.objects.create_user(
                 username=username, email=email, password=password, first_name=name[:150]
             )
+            try:
+                legal_services.record_acceptances(
+                    user,
+                    data.get("agreements"),
+                    request=request,
+                    scope="registration",
+                    source=legal_services.AgreementAcceptance.Source.REGISTRATION,
+                    age_confirmed=data.get("age_confirmed") is True,
+                    marketing_emails=data.get("marketing_emails") is True,
+                )
+            except LegalConsentError as exc:
+                return _json_error(str(exc))
             challenge.delete()
             _apply_referral(user, (data.get("ref") or "").strip().upper())
             billing.start_trial(user)
@@ -659,7 +691,7 @@ def _verify_signup_challenge(email, code, data):
     return JsonResponse({"ok": True, "message": "Email verified. You can log in now."})
 
 
-def _verify_legacy_email(email, code):
+def _verify_legacy_email(email, code, data, request):
     with transaction.atomic():
         verification = (
             EmailVerification.objects.select_for_update()
@@ -681,7 +713,27 @@ def _verify_legacy_email(email, code):
             verification.attempts += 1
             verification.save(update_fields=["attempts"])
             return _verification_error()
+        try:
+            legal_services.validate_acceptance(
+                data.get("agreements"),
+                legal_services.registration_documents(),
+                age_confirmed=data.get("age_confirmed") is True,
+            )
+        except LegalConsentError as exc:
+            return _json_error(str(exc))
         user = _verify_account(verification.user)
+        try:
+            legal_services.record_acceptances(
+                user,
+                data.get("agreements"),
+                request=request,
+                scope="registration",
+                source=legal_services.AgreementAcceptance.Source.REGISTRATION,
+                age_confirmed=data.get("age_confirmed") is True,
+                marketing_emails=data.get("marketing_emails") is True,
+            )
+        except LegalConsentError as exc:
+            return _json_error(str(exc))
     if user is None:
         return _verification_error()
     return JsonResponse({"ok": True, "message": "Email verified. You can log in now."})
@@ -760,8 +812,8 @@ def verify_email(request):
         return _json_error("Enter a valid email address, like you@example.com.")
 
     if SignupChallenge.objects.filter(email_key=_signup_email_key(email)).exists():
-        return _verify_signup_challenge(email, code, data)
-    return _verify_legacy_email(email, code)
+        return _verify_signup_challenge(email, code, data, request)
+    return _verify_legacy_email(email, code, data, request)
 
 
 @require_POST
@@ -896,29 +948,85 @@ def google_callback(request):
     SignupChallenge.objects.filter(email_key=_signup_email_key(email)).delete()
     user = User.objects.filter(email__iexact=email).order_by("id").first()
     if user is None:
-        username = email
-        if User.objects.filter(username__iexact=username).exists():
-            username = f"{email.split('@')[0]}-{secrets.token_hex(2)}"
-        user = User.objects.create_user(username=username, email=email, password=None, first_name=name)
-        _apply_referral(user, saved.get("ref"))
+        request.session["google_pending_signup"] = {
+            "email": email,
+            "name": name,
+            "ref": saved.get("ref", ""),
+            "remember": saved.get("remember") is True,
+            "next": saved.get("next") or "/",
+        }
+        return redirect("/legal/google-consent/")
+    if not user.is_active:
+        user.is_active = True
+        user.save(update_fields=["is_active"])
         billing.start_trial(user)
-    else:
-        if not user.is_active:
-            user.is_active = True
-            user.save(update_fields=["is_active"])
-            billing.start_trial(user)
-        if not user.first_name:
-            user.first_name = name
-            user.save(update_fields=["first_name"])
+    if not user.first_name:
+        user.first_name = name
+        user.save(update_fields=["first_name"])
 
     request.fena_remember_login = saved.get("remember") is True
     login(request, user)
 
     next_url = saved.get("next") or "/"
-
     if not next_url.startswith(("http://", "https://", "/")):
         next_url = f"/{next_url}"
+    if legal_services.pending_documents(user, "registration"):
+        next_url = f"/legal/agreements/?{urlencode({'next': next_url})}"
 
+    return redirect(next_url)
+
+
+def complete_google_signup(request):
+    pending = request.session.get("google_pending_signup")
+    acceptance = request.session.get("google_registration_acceptance")
+    if not pending or not acceptance:
+        return _google_error("expired Google sign-up consent")
+    email = (pending.get("email") or "").strip().lower()
+    name = (pending.get("name") or email.split("@")[0]).strip()[:150]
+    try:
+        legal_services.validate_acceptance(
+            acceptance.get("agreements"),
+            legal_services.registration_documents(),
+            age_confirmed=acceptance.get("age_confirmed") is True,
+        )
+    except LegalConsentError as exc:
+        return _google_error(str(exc))
+    try:
+        with transaction.atomic():
+            user = User.objects.filter(email__iexact=email).order_by("id").first()
+            created = user is None
+            if created:
+                username = email
+                if User.objects.filter(username__iexact=username).exists():
+                    username = f"{email.split('@')[0][:120]}-{secrets.token_hex(2)}"
+                user = User.objects.create_user(username=username, email=email, password=None, first_name=name)
+                legal_services.record_acceptances(
+                    user,
+                    acceptance.get("agreements"),
+                    request=request,
+                    scope="registration",
+                    source=legal_services.AgreementAcceptance.Source.REGISTRATION,
+                    age_confirmed=acceptance.get("age_confirmed") is True,
+                    marketing_emails=acceptance.get("marketing_emails") is True,
+                )
+                _apply_referral(user, pending.get("ref"))
+                billing.start_trial(user)
+            elif not user.is_active:
+                user.is_active = True
+                user.save(update_fields=["is_active"])
+                billing.start_trial(user)
+    except (IntegrityError, LegalConsentError) as exc:
+        return _google_error(str(exc))
+
+    request.session.pop("google_pending_signup", None)
+    request.session.pop("google_registration_acceptance", None)
+    request.fena_remember_login = pending.get("remember") is True
+    login(request, user)
+    next_url = pending.get("next") or "/"
+    if not next_url.startswith(("http://", "https://", "/")):
+        next_url = f"/{next_url}"
+    if legal_services.pending_documents(user, "registration"):
+        next_url = f"/legal/agreements/?{urlencode({'next': next_url})}"
     return redirect(next_url)
 
 
@@ -1124,6 +1232,8 @@ def profile_update(request):
     user.email = email
     user.username = email
     user.save(update_fields=["first_name", "email", "username"])
+    if "marketing_emails" in data:
+        legal_services.set_marketing_emails(user, data.get("marketing_emails") is True)
     if email_changed:
         other_devices = user.devices.exclude(session_key=request.session.session_key)
         Session.objects.filter(session_key__in=other_devices.values_list("session_key", flat=True)).delete()
@@ -1193,6 +1303,17 @@ def billing_checkout(request):
     user = request.user
     if not user.email:
         return _json_error("Add an email address to your account before paying.")
+    try:
+        legal_services.record_acceptances(
+            user,
+            data.get("agreements"),
+            request=request,
+            scope="checkout",
+            source=legal_services.AgreementAcceptance.Source.CHECKOUT,
+            age_confirmed=data.get("age_confirmed") is True,
+        )
+    except LegalConsentError as exc:
+        return JsonResponse({"error": str(exc), "legal": legal_services.legal_payload(user)}, status=400)
     discount = Referral.discount_for(user, plan)
     payment = Payment.objects.create(
         user=user,
@@ -1213,7 +1334,16 @@ def billing_checkout(request):
         payment.status = Payment.Status.FAILED
         payment.raw = {"error": str(exc)}
         payment.save(update_fields=["status", "raw", "updated_at"])
-        return _json_error(f"Could not start the payment: {exc}", 502)
+        return JsonResponse(
+            {
+                "error": (
+                    "Pesapal payments are still being set up. "
+                    "Online payments will be enabled once our Pesapal account is approved."
+                ),
+                "code": "payments_unavailable",
+            },
+            status=503,
+        )
     payment.order_tracking_id = order["order_tracking_id"]
     payment.raw = order
     payment.save(update_fields=["order_tracking_id", "raw", "updated_at"])

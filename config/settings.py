@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "catalog",
+    "legal",
 ]
 
 MIDDLEWARE = [
@@ -206,6 +207,7 @@ JAZZMIN_SETTINGS = {
     "navigation": [
         {"name": "Catalog", "icon": "fas fa-film", "models": ["catalog.Movie", "catalog.VJ"]},
         {"name": "Billing", "icon": "fas fa-credit-card", "models": ["catalog.Plan", "catalog.Subscription", "catalog.MovieDownload", "catalog.Payment"]},
+        {"name": "Legal & compliance", "icon": "fas fa-shield-alt", "models": ["legal.AgreementType", "legal.LegalDocument", "legal.AgreementAcceptance", "legal.CopyrightComplaint", "legal.RightsRequest", "legal.AccountDeletionConfirmation"]},
         {"name": "Growth", "icon": "fas fa-gift", "models": ["catalog.ReferralProfile", "catalog.Referral", "catalog.UserDevice"]},
         {"name": "Auth & permissions", "icon": "fas fa-users", "app": "auth"},
     ],

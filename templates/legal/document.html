@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% load legal_tags %}
+
+{% block title %}{{ document.title }} | Fena Tulabe{% endblock %}
+{% block page %}legal-document{% endblock %}
+{% block body_class %}legal-body{% endblock %}
+
+{% block content %}
+<div class="page legal-page">
+    <nav class="legal-breadcrumb" aria-label="Breadcrumb">
+        <a href="{% url 'legal:index' %}">Legal centre</a>
+        <span>/</span>
+        <span>{{ document.document_type.name }}</span>
+    </nav>
+
+    <div class="legal-document-layout">
+        <article class="legal-article" id="legalArticle">
+            <header class="legal-article-header">
+                <span class="legal-eyebrow"><i class="fas fa-{{ category.category_icon }}" aria-hidden="true"></i> {{ category.category_label }}</span>
+                <h1>{{ document.title }}</h1>
+                <p>{{ document.summary }}</p>
+                <div class="legal-meta">
+                    <span><i class="fas fa-code-commit" aria-hidden="true"></i> Version {{ document.version }}</span>
+                    <span><i class="far fa-calendar" aria-hidden="true"></i> Published {{ document.published_at|date:"d M Y" }}</span>
+                    <span><i class="far fa-clock" aria-hidden="true"></i> About {{ reading_minutes }} min read</span>
+                    {% if user.is_authenticated and accepted %}
+                    <span class="legal-accepted"><i class="fas fa-check" aria-hidden="true"></i> You accepted this version</span>
+                    {% endif %}
+                </div>
+            </header>
+
+            <div class="legal-prose">
+                {{ document.content|legal_content }}
+            </div>
+
+            <footer class="legal-article-footer">
+                <button class="btn ghost btn-sm" type="button" data-print-legal><i class="fas fa-print"></i> Print</button>
+                <a class="btn ghost btn-sm" href="{% url 'legal:index' %}">All agreements</a>
+                {% if document.document_type.code == "copyright" or document.document_type.code == "content-removal" %}
+                <a class="btn btn-sm" href="{% url 'legal:copyright-complaint' %}">Submit a complaint</a>
+                {% elif document.document_type.code == "privacy" or document.document_type.code == "refunds" %}
+                <a class="btn btn-sm" href="{% url 'legal:request' %}">Submit a request</a>
+                {% elif document.document_type.code == "cookies" %}
+                <button class="btn btn-sm" type="button" data-cookie-settings>Cookie settings</button>
+                {% endif %}
+            </footer>
+        </article>
+
+        <aside class="legal-aside">
+            <div class="legal-aside-card legal-toc-card">
+                <h2><i class="fas fa-list" aria-hidden="true"></i> On this page</h2>
+                <nav id="legalToc" aria-label="Policy sections"></nav>
+                <p class="legal-toc-note">Use the section links to jump through this policy.</p>
+            </div>
+            <div class="legal-aside-card">
+                <h2>Need help?</h2>
+                <p>Submit a privacy, refund, correction or other legal request. Copyright reports use the dedicated complaint form.</p>
+                <a href="{% url 'legal:request' %}">Rights and refund requests</a>
+                <a href="{% url 'legal:copyright-complaint' %}">Copyright complaints</a>
+                <a href="{% url 'legal:agreements' %}">Your acceptance history</a>
+            </div>
+            {% if user.is_authenticated %}
+            <div class="legal-aside-card">
+                <h2>Your agreements</h2>
+                <p>Review revised agreements and see the versions connected to your account.</p>
+                <a href="{% url 'legal:agreements' %}">Manage acceptance <i class="fas fa-arrow-right"></i></a>
+            </div>
+            {% endif %}
+        </aside>
+    </div>
+</div>
+{% endblock %}

@@ -24,6 +24,8 @@ from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
 from catalog import billing, pesapal
+from legal import services as legal_services
+from legal.models import AgreementAcceptance
 from catalog.models import (
     CastMember,
     Movie,
@@ -69,8 +71,37 @@ def make_plan(code="monthly", name="Monthly", days=30, price="5.00", active=True
     )
 
 
-def make_user(email="buyer@example.com", password="pw123456", **kwargs):
-    return User.objects.create_user(username=email, email=email, password=password, **kwargs)
+def registration_consent():
+    return {
+        "agreements": {
+            document.document_type.code: document.version
+            for document in legal_services.registration_documents()
+        },
+        "age_confirmed": True,
+        "marketing_emails": False,
+    }
+
+
+def checkout_consent():
+    return {
+        "agreements": {
+            document.document_type.code: document.version
+            for document in legal_services.checkout_documents()
+        },
+        "age_confirmed": True,
+    }
+
+
+def make_user(email="buyer@example.com", password="pw123456", accept_legal=True, **kwargs):
+    user = User.objects.create_user(username=email, email=email, password=password, **kwargs)
+    if accept_legal:
+        legal_services.record_acceptances(
+            user,
+            registration_consent()["agreements"],
+            scope="registration",
+            age_confirmed=True,
+        )
+    return user
 
 
 def post_json(client, url, body):
@@ -398,7 +429,7 @@ class CheckoutViewTests(TestCase):
     def test_success_returns_redirect_and_records_tracking_id(self):
         order = {"redirect_url": "https://pay/redirect", "order_tracking_id": "otid-9"}
         with mock.patch("catalog.pesapal.submit_order", return_value=order) as submit:
-            resp = post_json(self.client, self.url, {"plan": "monthly"})
+            resp = post_json(self.client, self.url, {"plan": "monthly", **checkout_consent()})
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
         self.assertEqual(body["redirect_url"], "https://pay/redirect")
@@ -407,19 +438,35 @@ class CheckoutViewTests(TestCase):
         self.assertEqual(payment.status, Payment.Status.PENDING)
         self.assertEqual(payment.amount, Decimal("5.00"))
         self.assertEqual(payment.discount_amount, Decimal("0.00"))
+        self.assertTrue(AgreementAcceptance.objects.filter(
+            user=self.user,
+            document__document_type__code="subscriptions",
+            source=AgreementAcceptance.Source.CHECKOUT,
+        ).exists())
         # callback/cancellation URLs are absolute and point at our pages
         _, kwargs = submit.call_args
         self.assertTrue(kwargs["callback_url"].endswith("/payment-return.html"))
         self.assertTrue(kwargs["cancellation_url"].endswith("/plans.html"))
 
     def test_unknown_plan_404(self):
-        resp = post_json(self.client, self.url, {"plan": "nope"})
+        resp = post_json(self.client, self.url, {"plan": "nope", **checkout_consent()})
         self.assertEqual(resp.status_code, 404)
+
+    def test_checkout_requires_current_payment_agreements(self):
+        with mock.patch("catalog.pesapal.submit_order") as submit:
+            resp = post_json(self.client, self.url, {"plan": "monthly"})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("accept", resp.json()["error"].lower())
+        submit.assert_not_called()
+        self.assertFalse(Payment.objects.filter(user=self.user).exists())
 
     def test_pesapal_error_marks_payment_failed(self):
         with mock.patch("catalog.pesapal.submit_order", side_effect=pesapal.PesapalError("gateway down")):
-            resp = post_json(self.client, self.url, {"plan": "monthly"})
-        self.assertEqual(resp.status_code, 502)
+            resp = post_json(self.client, self.url, {"plan": "monthly", **checkout_consent()})
+        self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json()["code"], "payments_unavailable")
+        self.assertIn("still being set up", resp.json()["error"])
+        self.assertNotIn("gateway down", resp.json()["error"])
         payment = Payment.objects.get(user=self.user)
         self.assertEqual(payment.status, Payment.Status.FAILED)
         self.assertIn("gateway down", payment.raw["error"])
@@ -427,7 +474,7 @@ class CheckoutViewTests(TestCase):
     def test_account_without_email_is_rejected(self):
         no_email = User.objects.create_user(username="noemail", email="", password="pw123456")
         self.client.force_login(no_email)
-        resp = post_json(self.client, self.url, {"plan": "monthly"})
+        resp = post_json(self.client, self.url, {"plan": "monthly", **checkout_consent()})
         self.assertEqual(resp.status_code, 400)
 
     def _refer(self):
@@ -436,7 +483,7 @@ class CheckoutViewTests(TestCase):
     def _checkout(self, plan="monthly"):
         order = {"redirect_url": "https://pay/redirect", "order_tracking_id": "otid-discount"}
         with mock.patch("catalog.pesapal.submit_order", return_value=order):
-            return post_json(self.client, self.url, {"plan": plan})
+            return post_json(self.client, self.url, {"plan": plan, **checkout_consent()})
 
     def test_referred_invitee_gets_20_percent_off_first_monthly_payment(self):
         self._refer()
@@ -618,7 +665,7 @@ class EmailSignupValidationTests(TestCase):
         return post_json(
             self.client,
             "/api/auth/signup/",
-            {"name": "New Viewer", "email": email, "password": "pw123456"},
+            {"name": "New Viewer", "email": email, "password": "pw123456", **registration_consent()},
         )
 
     def test_disposable_domain_is_rejected(self):
@@ -695,7 +742,7 @@ class SignupVerificationTests(TestCase):
     def signup(self, email="new@example.com", **extra):
         return post_json(
             self.client, self.SIGNUP,
-            {"name": "New Viewer", "email": email, "password": "pw123456", **extra},
+            {"name": "New Viewer", "email": email, "password": "pw123456", **registration_consent(), **extra},
         )
 
     def code_from_last_mail(self):
@@ -707,7 +754,7 @@ class SignupVerificationTests(TestCase):
         return post_json(
             self.client, self.VERIFY,
             {"email": email, "code": code if code is not None else self.code_from_last_mail(),
-             "name": "New Viewer", "password": "pw123456", **extra},
+             "name": "New Viewer", "password": "pw123456", **registration_consent(), **extra},
         )
 
     def resend(self, email="new@example.com"):
@@ -773,7 +820,7 @@ class SignupVerificationTests(TestCase):
         self.assert_no_signup_effects()
 
     def test_signup_accepts_email_only_until_details_are_collected(self):
-        response = post_json(self.client, self.SIGNUP, {"email": "new@example.com"})
+        response = post_json(self.client, self.SIGNUP, {"email": "new@example.com", **registration_consent()})
         self.assertEqual(response.status_code, 202)
         self.assert_no_signup_effects()
         self.assertEqual(SignupChallenge.objects.count(), 1)
@@ -999,7 +1046,7 @@ class SignupVerificationTests(TestCase):
             user=user, code_hash=make_password("123456"),
             expires_at=timezone.now() + timedelta(minutes=5),
         )
-        response = post_json(self.client, self.VERIFY, {"email": user.email, "code": "123456"})
+        response = post_json(self.client, self.VERIFY, {"email": user.email, "code": "123456", **registration_consent()})
         self.assertEqual(response.status_code, 200)
         user.refresh_from_db()
         self.assertTrue(user.is_active)
@@ -1144,7 +1191,7 @@ class SessionLifetimeTests(SessionAssertionsMixin, TestCase):
     def test_signup_does_not_start_a_session_before_verification(self):
         resp = post_json(
             self.client, "/api/auth/signup/",
-            {"name": "New Viewer", "email": "new@example.com", "password": "pw123456"},
+            {"name": "New Viewer", "email": "new@example.com", "password": "pw123456", **registration_consent()},
         )
         self.assertEqual(resp.status_code, 202)
         self.assertNotIn("_auth_user_id", self.client.session)
@@ -2003,7 +2050,7 @@ class ReferralTests(TestCase):
             self.client,
             "/api/auth/verify-email/",
             {"email": message.to[0], "code": match.group(1),
-             "name": "Friend", "password": "pw123456", "ref": ref},
+             "name": "Friend", "password": "pw123456", **registration_consent(), "ref": ref},
         )
         self.assertEqual(response.status_code, 200)
         return response
@@ -2028,7 +2075,7 @@ class ReferralTests(TestCase):
         resp = post_json(
             self.client,
             "/api/auth/signup/",
-            {"name": "Friend", "email": "friend@example.com", "password": "pw123456", "ref": self.profile.code.lower()},
+            {"name": "Friend", "email": "friend@example.com", "password": "pw123456", **registration_consent(), "ref": self.profile.code.lower()},
         )
         self.assertEqual(resp.status_code, 202)
         self.assertFalse(User.objects.filter(email="friend@example.com").exists())
@@ -2042,7 +2089,7 @@ class ReferralTests(TestCase):
         resp = post_json(
             self.client,
             "/api/auth/signup/",
-            {"name": "Friend", "email": "friend@example.com", "password": "pw123456", "ref": "BADCODE1"},
+            {"name": "Friend", "email": "friend@example.com", "password": "pw123456", **registration_consent(), "ref": "BADCODE1"},
         )
         self.assertEqual(resp.status_code, 400)
         self.assertFalse(User.objects.filter(email="friend@example.com").exists())
@@ -2122,7 +2169,7 @@ class ReferralTests(TestCase):
         resp = post_json(
             self.client,
             "/api/auth/signup/",
-            {"name": "Friend", "email": "overlimit@example.com", "password": "pw123456", "ref": self.profile.code},
+            {"name": "Friend", "email": "overlimit@example.com", "password": "pw123456", **registration_consent(), "ref": self.profile.code},
         )
         self.assertEqual(resp.status_code, 400)
         self.assertIn("20-friend limit", resp.json()["error"])
@@ -2136,7 +2183,7 @@ class ReferralTests(TestCase):
         resp = post_json(
             self.client,
             "/api/auth/signup/",
-            {"name": "Friend", "email": "lastinvite@example.com", "password": "pw123456", "ref": self.profile.code},
+            {"name": "Friend", "email": "lastinvite@example.com", "password": "pw123456", **registration_consent(), "ref": self.profile.code},
         )
         self.assertEqual(resp.status_code, 202)
         self._verify_latest_signup(self.profile.code)

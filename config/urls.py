@@ -30,6 +30,8 @@ urlpatterns = [
     ),
     path("admin/", admin.site.urls),
     path("api/", include("catalog.urls")),
+    path("api/legal/", include("legal.api_urls")),
+    path("legal/", include("legal.urls")),
 ]
 
 if settings.DEBUG:

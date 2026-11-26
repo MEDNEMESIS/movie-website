@@ -51,6 +51,23 @@
                 <label for="confirm">Confirm password</label>
                 <input id="confirm" type="password" required autocomplete="new-password">
             </div>
+            <div class="form-row signup-legal">
+                <p class="form-hint">Required agreements</p>
+                {% for document in legal_registration %}
+                <label class="legal-checkbox" for="signup_{{ document.document_type.code }}">
+                    <input id="signup_{{ document.document_type.code }}" type="checkbox" name="agreement_{{ document.document_type.code }}" value="{{ document.version }}" required>
+                    <span>
+                        {% if document.document_type.code == "age-policy" %}I confirm that I am at least 18 years old and accept the{% else %}I accept the{% endif %}
+                        <a href="/legal/{{ document.document_type.code }}/" target="_blank" rel="noopener">{{ document.document_type.name }}</a>
+                        <small>Version {{ document.version }}</small>
+                    </span>
+                </label>
+                {% endfor %}
+                <label class="legal-checkbox optional" for="signupMarketing">
+                    <input id="signupMarketing" type="checkbox">
+                    <span>Send me optional marketing emails. I can unsubscribe at any time.</span>
+                </label>
+            </div>
             <div id="signupDetailsMsg" class="form-error" aria-live="polite"></div>
             <button id="signupCreate" class="btn" type="submit" style="width:100%" disabled>Sign up</button>
             <div class="form-help">

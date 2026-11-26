@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}Privacy and refund requests | Fena Tulabe{% endblock %}
+{% block page %}legal-request{% endblock %}
+{% block body_class %}legal-body{% endblock %}
+
+{% block content %}
+<div class="page legal-page narrow">
+    <header class="legal-hero compact">
+        <span class="legal-eyebrow">User protection</span>
+        <h1>Privacy, account and refund requests</h1>
+        <p>Ask for access, correction, deletion, restriction, objection or a refund review. We may need to verify your identity before acting.</p>
+    </header>
+
+    {% if sent %}
+    <div class="legal-notice success" role="status"><i class="fas fa-check-circle"></i> Your request was submitted. Keep your account email available so the team can follow up.</div>
+    {% endif %}
+
+    <section class="legal-form-panel">
+        <div class="legal-form-intro">
+            <h2>Send a request</h2>
+            <p>Never include a password, full card number, mobile-money PIN or bank credential. For refunds, include the Pesapal or merchant reference. Account holders can also delete an account directly from their profile.</p>
+        </div>
+        {% if form.non_field_errors %}<div class="legal-notice error">{{ form.non_field_errors }}</div>{% endif %}
+        <form method="post" id="rightsRequestForm">
+            {% csrf_token %}
+            {% include "legal/_form_fields.html" %}
+            <button class="btn" type="submit">Submit request <i class="fas fa-arrow-right"></i></button>
+        </form>
+    </section>
+</div>
+{% endblock %}

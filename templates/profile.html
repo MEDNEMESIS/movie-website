@@ -22,6 +22,10 @@
                     <label for="profileEmail">Email</label>
                     <input id="profileEmail" type="email" required>
                 </div>
+                <label class="legal-checkbox optional" for="profileMarketing">
+                    <input id="profileMarketing" type="checkbox">
+                    <span>Send me optional marketing emails. Service and security messages are still sent.</span>
+                </label>
                 <button class="btn" type="submit">Save changes</button>
             </form>
         </section>
@@ -50,5 +54,42 @@
             </div>
         </section>
     </div>
+
+    <section class="profile-panel legal-profile-panel">
+        <div class="legal-profile-copy">
+            <h2>Legal, privacy and cookies</h2>
+            <p class="muted">Read current policies, review your accepted versions, change optional cookies or submit a data request.</p>
+            <div class="legal-profile-links">
+                <a href="/legal/agreements/">Agreements and acceptance history</a>
+                <button type="button" class="text-button" data-cookie-settings>Cookie settings</button>
+                <a href="/legal/request/">Privacy and refund requests</a>
+            </div>
+        </div>
+        <div class="legal-danger-zone">
+            <h3>Delete account</h3>
+            <p class="muted">Deletion ends access after password confirmation. Limited records may be retained where the law requires it.</p>
+            <button class="btn danger" type="button" id="openDeleteAccount">Delete my account</button>
+        </div>
+    </section>
+
+    <dialog id="deleteAccountDialog" class="delete-account-dialog">
+        <form id="deleteAccountForm" method="dialog" novalidate>
+            <h2>Confirm account deletion</h2>
+            <p class="muted">This cannot be undone. Your sign-in sessions will end and direct identifiers will be removed or anonymised. Pending payment processing is not automatically cancelled.</p>
+            <div class="form-row">
+                <label for="deleteConfirmation">Type DELETE to continue</label>
+                <input id="deleteConfirmation" autocomplete="off" required placeholder="DELETE">
+            </div>
+            <label class="legal-checkbox" for="deleteAcknowledge">
+                <input id="deleteAcknowledge" type="checkbox" required>
+                <span>I understand the consequences of deleting my account.</span>
+            </label>
+            <div id="deleteAccountMsg" class="form-error" role="alert"></div>
+            <div class="delete-account-actions">
+                <button class="btn dark" type="button" id="cancelDeleteAccount">Keep account</button>
+                <button class="btn danger" type="submit">Delete permanently</button>
+            </div>
+        </form>
+    </dialog>
 </div>
 {% endblock %}

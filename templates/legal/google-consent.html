@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}Finish Google sign-up | Fena Tulabe{% endblock %}
+{% block page %}legal-google-consent{% endblock %}
+{% block body_class %}legal-body{% endblock %}
+
+{% block content %}
+<div class="page legal-page narrow">
+    <header class="legal-hero compact">
+        <span class="legal-eyebrow">One final step</span>
+        <h1>Finish creating your account</h1>
+        {% if pending %}
+        <p>Google verified <strong>{{ pending.email }}</strong>. Review and accept the current agreements before your Fena Tulabe account is created.</p>
+        {% else %}
+        <p>This sign-up session has expired. Return to the sign-up page and choose Google again.</p>
+        {% endif %}
+    </header>
+
+    {% if pending %}
+    <section class="legal-acceptance-panel">
+        {% if form.non_field_errors %}<div class="legal-notice error">{{ form.non_field_errors }}</div>{% endif %}
+        <form method="post" class="legal-acceptance-form">
+            {% csrf_token %}
+            {% for document in documents %}
+            <div class="google-consent-document">
+                <h2><a href="/legal/{{ document.document_type.code }}/" target="_blank" rel="noopener">{{ document.document_type.name }} <small>v{{ document.version }}</small></a></h2>
+                <p>{{ document.summary }}</p>
+            </div>
+            {% endfor %}
+            {% for field in form %}
+            <label class="legal-acceptance-item" for="{{ field.id_for_label }}">
+                {{ field }}
+                <span><strong>{{ field.label }}</strong>{% if field.errors %}<em class="field-error">{{ field.errors }}</em>{% endif %}</span>
+            </label>
+            {% endfor %}
+            <button class="btn" type="submit">Agree and create account <i class="fas fa-arrow-right"></i></button>
+        </form>
+    </section>
+    {% else %}
+    <a class="btn" href="/signup.html">Return to sign up</a>
+    {% endif %}
+</div>
+{% endblock %}

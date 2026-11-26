@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}Copyright complaint | Fena Tulabe{% endblock %}
+{% block page %}legal-complaint{% endblock %}
+{% block body_class %}legal-body{% endblock %}
+
+{% block content %}
+<div class="page legal-page narrow">
+    <header class="legal-hero compact">
+        <span class="legal-eyebrow">Rights-holder process</span>
+        <h1>Copyright complaint</h1>
+        <p>Report unauthorised use of a film, series, translation, artwork or other protected work. Complete reports help us investigate quickly.</p>
+    </header>
+
+    {% if sent %}
+    <div class="legal-notice success" role="status"><i class="fas fa-check-circle"></i> Your complaint was submitted. The Fena Tulabe team will review it and contact you if more information is needed.</div>
+    {% endif %}
+
+    <section class="legal-form-panel">
+        <div class="legal-form-intro">
+            <h2>Submit a report</h2>
+            <p>Read the <a href="{% url 'legal:document' 'copyright' %}">Copyright Policy</a> and <a href="{% url 'legal:document' 'content-removal' %}">Content Removal Policy</a> before submitting. Submission does not guarantee removal; we review licensing, authority and the evidence provided.</p>
+        </div>
+        {% if form.non_field_errors %}<div class="legal-notice error">{{ form.non_field_errors }}</div>{% endif %}
+        <form method="post" id="copyrightComplaintForm">
+            {% csrf_token %}
+            {% include "legal/_form_fields.html" %}
+            <button class="btn" type="submit">Submit copyright complaint <i class="fas fa-arrow-right"></i></button>
+        </form>
+    </section>
+</div>
+{% endblock %}

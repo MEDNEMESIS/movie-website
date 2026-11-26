@@ -6,12 +6,14 @@
 {% block content %}
 <div class="page">
     <h1 class="page-title">Plans</h1>
-    <p class="page-sub">Pay with mobile money or card through Pesapal. All prices are in US dollars.</p>
+    <p class="page-sub">Pay with mobile money or card through Pesapal. All prices are in US dollars. Plans are fixed-term and do not auto-renew.</p>
+    <p class="checkout-legal-note">By purchasing, you accept the current <a href="/legal/subscriptions/" target="_blank" rel="noopener">Subscription &amp; Payment Agreement</a> and <a href="/legal/refunds/" target="_blank" rel="noopener">Refund &amp; Cancellation Policy</a>. You will be asked to review any agreements requiring acceptance before payment.</p>
     <div id="accessBanner"></div>
     <div id="inviteOffer"></div>
     <div id="plansMsg" class="form-error" style="display:none"></div>
     <div class="plans" id="plansGrid">
         <p class="muted">Loading plans…</p>
     </div>
+    {{ legal_checkout_data|json_script:"checkoutLegalData" }}
 </div>
 {% endblock %}
