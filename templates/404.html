@@ -1,0 +1,71 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex">
+    <meta name="color-scheme" content="dark light">
+    <title>404 - Page not found | Fena Tulabe</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0b0b'/%3E%3Ctext x='16' y='23' font-family='Arial,Helvetica,sans-serif' font-size='17' font-weight='700' fill='%234dbf00' text-anchor='middle'%3Eft%3C/text%3E%3C/svg%3E">
+    <link rel="preload" href="{% static 'fonts/sen-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="{% static 'fonts/roboto-latin.woff2' %}" as="font" type="font/woff2" crossorigin>
+    <script>
+        try {
+            if (localStorage.getItem("fena_theme") === "light") {
+                document.documentElement.dataset.theme = "light";
+            }
+        } catch {}
+    </script>
+    <link rel="stylesheet" href="{% static 'style.css' %}?v=62">
+</head>
+<body class="not-found-body" data-page="not-found">
+    <div class="not-found-shell">
+        <header class="not-found-header">
+            <a class="not-found-brand" href="/" aria-label="Fena Tulabe home"><span>fena</span> tulabe</a>
+            <button class="not-found-theme" id="not-found-theme" type="button" aria-label="Switch to light theme" aria-pressed="false" hidden>
+                <span class="theme-moon" aria-hidden="true">☾</span>
+                <span class="theme-sun" aria-hidden="true">☀</span>
+            </button>
+        </header>
+
+        <main class="not-found-main" aria-labelledby="not-found-title">
+            <p class="not-found-kicker">Missing scene</p>
+            <div class="not-found-code" aria-hidden="true">404</div>
+            <h1 id="not-found-title">Oops! This scene is missing.</h1>
+            <p class="not-found-copy">The page you’re looking for doesn’t exist, has moved, or is temporarily unavailable. Let’s get you back to the story.</p>
+            <a class="not-found-home" href="/">← Back to homepage</a>
+            <nav class="not-found-links" aria-label="Helpful links">
+                <a href="/movies.html">Browse movies</a>
+                <span aria-hidden="true">•</span>
+                <a href="/contact.html">Contact support</a>
+            </nav>
+        </main>
+
+        <footer class="not-found-footer">© {% now "Y" %} Fena Tulabe. All rights reserved.</footer>
+    </div>
+
+    <script>
+        (() => {
+            const root = document.documentElement;
+            const button = document.getElementById("not-found-theme");
+            const applyTheme = (theme) => {
+                const light = theme === "light";
+                root.dataset.theme = light ? "light" : "dark";
+                button.setAttribute("aria-pressed", String(light));
+                button.setAttribute("aria-label", light ? "Switch to dark theme" : "Switch to light theme");
+            };
+
+            applyTheme(root.dataset.theme === "light" ? "light" : "dark");
+            button.hidden = false;
+            button.addEventListener("click", () => {
+                const next = root.dataset.theme === "light" ? "dark" : "light";
+                applyTheme(next);
+                try {
+                    localStorage.setItem("fena_theme", next);
+                } catch {}
+            });
+        })();
+    </script>
+</body>
+</html>

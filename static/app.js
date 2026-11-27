@@ -55,6 +55,16 @@ function escapeHtml(value) {
   });
 }
 
+function starRatingMarkup(rating) {
+  const value = Math.max(0, Math.min(10, Number(rating) || 0));
+  const filled = Math.round(value / 2);
+  const stars = Array.from({ length: 5 }, (_, index) => {
+    const checked = index < filled;
+    return `<i class="${checked ? "fas" : "far"} fa-star${checked ? " checked" : ""}" aria-hidden="true"></i>`;
+  }).join("");
+  return `<span class="star-rating" role="img" aria-label="Rated ${value.toFixed(1)} out of 10">${stars}</span>`;
+}
+
 function safeUrl(value) {
   const url = String(value || "");
   return /^(https?:\/\/|\/)/i.test(url) ? escapeHtml(url) : "";
@@ -994,7 +1004,7 @@ function featuredSlideMarkup(movie) {
   return `
     <div class="featured-kicker">Now on Fena Tulabe</div>
     <h2 class="featured-heading">${escapeHtml(movie.title)}</h2>
-    <div class="featured-meta"><span>${escapeHtml(String(movie.year))}</span><span>${escapeHtml(movie.runtime)}</span><span>${movie.rating} ★</span></div>
+    <div class="featured-meta"><span>${escapeHtml(String(movie.year))}</span><span>${escapeHtml(movie.runtime)}</span>${starRatingMarkup(movie.rating)}</div>
     <p class="featured-desc">${escapeHtml(movie.desc)}</p>
     <div class="featured-actions">
       <a class="featured-button" href="watch.html?id=${movie.id}">WATCH</a>
@@ -1244,7 +1254,7 @@ async function renderDetails() {
     <div>
       <div class="featured-kicker">${movie.type}</div>
       <h1 class="featured-heading">${movie.title}</h1>
-      <div class="featured-meta"><span>${movie.year}</span><span>${movie.runtime}</span><span>${movie.age}</span><span>${movie.rating} ★</span></div>
+      <div class="featured-meta"><span>${movie.year}</span><span>${movie.runtime}</span><span>${movie.age}</span>${starRatingMarkup(movie.rating)}</div>
       <div class="info-pills">${movie.genre.map((g) => `<span class="pill">${g}</span>`).join("")}</div>
       ${movie.vj ? `<p class="vj-credit">Translated &amp; narrated by <a href="vj.html?id=${encodeURIComponent(movie.vj.id)}">${escapeHtml(movie.vj.name)}</a></p>` : ""}
       <p class="featured-desc">${movie.desc}</p>
@@ -1420,7 +1430,7 @@ async function renderWatch() {
     ${FenaPlayer.markup(target)}
     <div class="page" style="padding-top:20px">
       <h1>${heading}</h1>
-      <p class="page-sub">${movie.year} · ${subRuntime} · ${movie.rating} ★</p>
+      <p class="page-sub">${movie.year} · ${subRuntime} · ${starRatingMarkup(movie.rating)}</p>
       ${movie.vj ? `<p class="vj-credit">Translated &amp; narrated by <a href="vj.html?id=${encodeURIComponent(movie.vj.id)}">${escapeHtml(movie.vj.name)}</a></p>` : ""}
       <p>${desc}</p>
       <div class="featured-actions" style="margin-top:14px">

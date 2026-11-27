@@ -757,10 +757,29 @@ img {
 
 .featured-meta {
   display: flex;
+  align-items: center;
   gap: 12px;
   color: #ccc;
   margin-bottom: 8px;
   font-size: 14px;
+}
+
+.star-rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #ff9800;
+  font-size: 13px;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.star-rating .fa-star {
+  color: #b86b00;
+}
+
+.star-rating .fa-star.checked {
+  color: #ff9800;
 }
 
 .featured-actions {
@@ -3260,6 +3279,279 @@ body.light-mode .vj-hero {
 
   body[data-page="watch"] {
     padding-bottom: 0;
+  }
+}
+
+/* --- Not found --- */
+
+:root {
+  --not-found-bg: #0b0b0b;
+  --not-found-panel: #141414;
+  --not-found-text: #f5f7f2;
+  --not-found-muted: #9aa096;
+  --not-found-border: rgba(255, 255, 255, 0.1);
+  --not-found-green: #4dbf00;
+  --not-found-button-text: #0b0b0b;
+  --not-found-glow: rgba(77, 191, 0, 0.14);
+}
+
+:root[data-theme="light"] {
+  --not-found-bg: #f5f7f1;
+  --not-found-panel: #fff;
+  --not-found-text: #11150f;
+  --not-found-muted: #5f685b;
+  --not-found-border: rgba(17, 21, 15, 0.12);
+  --not-found-green: #2f8a00;
+  --not-found-button-text: #fff;
+  --not-found-glow: rgba(77, 191, 0, 0.1);
+}
+
+.not-found-body {
+  min-height: 100vh;
+  min-height: 100svh;
+  overflow-x: hidden;
+  background:
+    radial-gradient(circle at 50% 42%, var(--not-found-glow), transparent 34rem),
+    var(--not-found-bg);
+  color: var(--not-found-text);
+}
+
+.not-found-body::before {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  background-image: radial-gradient(var(--not-found-border) 0.7px, transparent 0.7px);
+  background-size: 18px 18px;
+  content: "";
+  opacity: 0.32;
+  pointer-events: none;
+}
+
+.not-found-shell {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(1120px, calc(100% - 48px));
+  min-height: 100vh;
+  min-height: 100svh;
+  margin: 0 auto;
+}
+
+.not-found-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 28px 0;
+}
+
+.not-found-brand {
+  color: var(--not-found-green);
+  font-family: "Sen", sans-serif;
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+
+.not-found-brand span {
+  color: var(--not-found-text);
+  font-weight: 500;
+}
+
+.not-found-theme {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--not-found-border);
+  border-radius: 50%;
+  background: var(--not-found-panel);
+  color: var(--not-found-text);
+  cursor: pointer;
+  font-family: Arial, sans-serif;
+  font-size: 22px;
+  line-height: 1;
+  transition: border-color 160ms ease, color 160ms ease, transform 160ms ease;
+}
+
+.not-found-theme:hover {
+  border-color: var(--not-found-green);
+  color: var(--not-found-green);
+  transform: translateY(-1px);
+}
+
+.not-found-theme:focus-visible,
+.not-found-home:focus-visible,
+.not-found-links a:focus-visible,
+.not-found-brand:focus-visible {
+  outline: 3px solid var(--not-found-green);
+  outline-offset: 4px;
+}
+
+.not-found-theme .theme-sun,
+:root[data-theme="light"] .not-found-theme .theme-moon {
+  display: none;
+}
+
+:root[data-theme="light"] .not-found-theme .theme-sun {
+  display: inline;
+}
+
+.not-found-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 0 64px;
+  text-align: center;
+}
+
+.not-found-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 24px;
+  color: var(--not-found-green);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+.not-found-kicker::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 5px var(--not-found-glow);
+  content: "";
+}
+
+.not-found-code {
+  color: var(--not-found-green);
+  font-family: "Sen", sans-serif;
+  font-size: clamp(7rem, 24vw, 13rem);
+  font-weight: 800;
+  letter-spacing: -0.09em;
+  line-height: 0.8;
+  text-shadow: 0 0 55px var(--not-found-glow);
+}
+
+.not-found-main h1 {
+  margin: 30px 0 14px;
+  font-family: "Sen", sans-serif;
+  font-size: clamp(1.75rem, 4vw, 2.6rem);
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+}
+
+.not-found-copy {
+  max-width: 560px;
+  color: var(--not-found-muted);
+  font-size: 16px;
+  line-height: 1.75;
+}
+
+.not-found-home {
+  display: inline-flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 30px;
+  padding: 0 26px;
+  border-radius: 8px;
+  background: var(--not-found-green);
+  color: var(--not-found-button-text);
+  font-weight: 700;
+  transition: box-shadow 160ms ease, filter 160ms ease, transform 160ms ease;
+}
+
+.not-found-home:hover {
+  box-shadow: 0 12px 30px var(--not-found-glow);
+  filter: brightness(1.06);
+  transform: translateY(-2px);
+}
+
+.not-found-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 20px;
+  color: var(--not-found-muted);
+  font-size: 14px;
+}
+
+.not-found-links a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.not-found-links a:hover {
+  color: var(--not-found-green);
+}
+
+.not-found-links span {
+  opacity: 0.45;
+}
+
+.not-found-footer {
+  padding: 24px 0 28px;
+  border-top: 1px solid var(--not-found-border);
+  color: var(--not-found-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+@media (max-width: 600px) {
+  .not-found-shell {
+    width: calc(100% - 32px);
+  }
+
+  .not-found-header {
+    padding: 20px 0;
+  }
+
+  .not-found-brand {
+    font-size: 21px;
+  }
+
+  .not-found-theme {
+    width: 38px;
+    height: 38px;
+    font-size: 20px;
+  }
+
+  .not-found-main {
+    padding: 32px 0 48px;
+  }
+
+  .not-found-code {
+    font-size: clamp(6.5rem, 38vw, 9rem);
+  }
+
+  .not-found-main h1 {
+    margin-top: 24px;
+  }
+
+  .not-found-copy {
+    font-size: 15px;
+  }
+
+  .not-found-links {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .not-found-theme,
+  .not-found-home {
+    transition: none;
   }
 }
 

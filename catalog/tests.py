@@ -18,7 +18,7 @@ from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
 from django.core import mail
 from django.core.cache import cache
-from django.test import Client, RequestFactory, TestCase, override_settings
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
@@ -805,6 +805,18 @@ class InputValidationTests(TestCase):
         self.assertContains(admin_page, "password-toggle.js")
         self.assertContains(admin_page, "password-toggle.css")
         self.assertContains(admin_page, 'autocomplete="current-password"')
+
+    def test_star_rating_uses_local_orange_font_awesome_icons(self):
+        app_js = Path(settings.BASE_DIR, "static", "app.js").read_text(encoding="utf-8")
+        style_css = Path(settings.BASE_DIR, "static", "style.css").read_text(encoding="utf-8")
+        site_page = self.client.get("/login.html")
+
+        self.assertIn("function starRatingMarkup", app_js)
+        self.assertIn('fa-star${checked ? " checked" : ""}', app_js)
+        self.assertIn(".star-rating .fa-star.checked", style_css)
+        self.assertIn("#ff9800", style_css)
+        self.assertContains(site_page, "vendor/fa/css/all.min.css")
+        self.assertNotIn("cdnjs.cloudflare.com", app_js + style_css)
 
 
 @override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "email-signup-validation-tests"}})
@@ -2047,6 +2059,63 @@ class VJPageTests(TestCase):
     def test_unknown_page_still_404s(self):
         self.client.force_login(self.user)
         self.assertEqual(self.client.get("/not-a-real-page.html").status_code, 404)
+
+
+class NotFoundTests(SimpleTestCase):
+    def test_page_uses_branded_404_template(self):
+        with self.assertLogs("catalog.frontend", level="WARNING") as logs:
+            response = self.client.get("/not-a-real-page.html")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertTemplateUsed(response, "404.html")
+        self.assertContains(response, "Oops! This scene is missing.", status_code=404)
+        self.assertContains(response, 'href="/"', status_code=404)
+        self.assertContains(response, 'href="/movies.html"', status_code=404)
+        self.assertContains(response, 'href="/contact.html"', status_code=404)
+        self.assertContains(response, 'content="noindex"', status_code=404)
+        self.assertContains(response, "style.css?v=62", status_code=404)
+        self.assertNotContains(response, "SwidiMovies", status_code=404)
+        self.assertNotContains(response, "#e50914", status_code=404)
+        self.assertNotContains(response, "Page not found (404)", status_code=404)
+        self.assertNotContains(response, "images.unsplash.com", status_code=404)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertIn("/not-a-real-page.html", logs.output[0])
+
+    def test_unknown_api_returns_json_404(self):
+        with self.assertLogs("catalog.frontend", level="WARNING"):
+            response = self.client.get(
+                "/api/not-a-real-endpoint/",
+                HTTP_ACCEPT="application/json",
+            )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertEqual(
+            response.json(),
+            {"error": "Not found.", "code": "not_found"},
+        )
+        self.assertIn("no-store", response["Cache-Control"])
+
+    def test_unknown_legal_api_returns_json_404(self):
+        with self.assertLogs("catalog.frontend", level="WARNING"):
+            response = self.client.get("/api/legal/not-a-real-endpoint/")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "not_found")
+
+    def test_api_root_returns_json_404(self):
+        with self.assertLogs("catalog.frontend", level="WARNING"):
+            response = self.client.get("/api")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response["Content-Type"], "application/json")
+
+    def test_missing_page_does_not_reflect_script_payload(self):
+        with self.assertLogs("catalog.frontend", level="WARNING"):
+            response = self.client.get("/missing-%3Cscript%3Ealert(1)%3C/script%3E.html")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertNotContains(response, "<script>alert(1)</script>", status_code=404)
 
 
 # --------------------------------------------------------------------------- #

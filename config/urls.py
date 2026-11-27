@@ -8,7 +8,7 @@ from catalog.admin_auth import (
     AdminPasswordResetDoneView,
     AdminPasswordResetView,
 )
-from catalog.frontend import serve_frontend
+from catalog.frontend import not_found, serve_frontend
 
 admin.site.site_header = "Fena Tulabe Admin"
 admin.site.site_title = "Fena Tulabe"
@@ -41,3 +41,5 @@ urlpatterns += [
     path("", serve_frontend, {"page": "index.html"}),
     re_path(r"^(?P<page>.+)$", serve_frontend),
 ]
+
+handler404 = "catalog.frontend.not_found"
