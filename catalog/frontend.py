@@ -1,10 +1,15 @@
+import logging
+
 from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
-from django.http import Http404
+from django.http import Http404, JsonResponse
 from django.shortcuts import redirect, render
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 
 from legal import services as legal_services
+
+logger = logging.getLogger(__name__)
 
 PAGES = {
     "index",
@@ -47,6 +52,17 @@ PUBLIC_PAGES = {
     "contact",
     "plans",
 }
+
+
+@never_cache
+def not_found(request, exception=None):
+    logger.warning("404 Not Found: %s %r", request.method, request.path)
+    if request.path == "/api" or request.path.startswith("/api/"):
+        return JsonResponse(
+            {"error": "Not found.", "code": "not_found"},
+            status=404,
+        )
+    return render(request, "404.html", status=404)
 
 
 @ensure_csrf_cookie
