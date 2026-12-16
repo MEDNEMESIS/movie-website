@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import os
 import secrets
 import uuid
 from datetime import timedelta
@@ -37,8 +38,10 @@ from legal.services import LegalConsentError
 
 from . import billing, bunny, login_security, pesapal
 from .email_validation import EmailValidationError, validate_signup_email
+from .forms import ProfilePictureUploadForm
 from .middleware import enforce_device_limit, requires_reauthentication
 from .models import (
+    AccountProfile,
     EmailVerification,
     Episode,
     Movie,
@@ -462,9 +465,11 @@ def _string_field(data, key):
 def _me(user):
     if not user.is_authenticated:
         return None
+    account_profile = getattr(user, "account_profile", None)
     return {
         "name": user.get_full_name() or user.username,
         "email": user.email,
+        "profile_picture": account_profile.picture_url if account_profile else "",
         "access": billing.access_payload(user),
         "invite_offer": Referral.invite_offer(user),
         "legal": legal_services.legal_payload(user),
@@ -1378,6 +1383,31 @@ def profile_update(request):
         Session.objects.filter(session_key__in=other_devices.values_list("session_key", flat=True)).delete()
         other_devices.delete()
     return JsonResponse(_me(user))
+
+
+@login_required
+@require_http_methods(["POST"])
+@reauth_required
+def profile_picture_update(request):
+    if os.getenv("VERCEL"):
+        return _json_error(
+            "Profile picture uploads require a deployment with writable media storage.",
+            503,
+        )
+    uploaded_image = request.FILES.get("image")
+    if uploaded_image and uploaded_image.size > ProfilePictureUploadForm.MAX_SIZE:
+        return _json_error("Choose an image smaller than 5 MB.")
+    form = ProfilePictureUploadForm(request.POST, request.FILES)
+    if not form.is_valid():
+        return _json_error(form.errors.get("image", ["Choose a valid image."])[0])
+
+    profile, _ = AccountProfile.objects.get_or_create(user=request.user)
+    old_picture = profile.picture
+    profile.picture = form.cleaned_data["image"]
+    profile.save(update_fields=["picture"])
+    if old_picture and old_picture.name != profile.picture.name:
+        old_picture.delete(save=False)
+    return JsonResponse(_me(request.user))
 
 
 def _payment_payload(payment):

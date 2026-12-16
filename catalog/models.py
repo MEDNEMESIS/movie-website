@@ -1,5 +1,6 @@
 import secrets
 import string
+import uuid
 from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -8,6 +9,11 @@ from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
 from django.utils.text import slugify
+
+
+def profile_picture_upload_path(instance, filename):
+    suffix = Path(filename).suffix.lower()
+    return f"profile-pictures/{uuid.uuid4().hex}{suffix}"
 
 
 def _image_url(file_field, fallback):
@@ -120,6 +126,19 @@ class VJ(models.Model):
             "status": self.status,
             "movie_count": movie_count,
         }
+
+
+class AccountProfile(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="account_profile",
+    )
+    picture = models.ImageField(upload_to=profile_picture_upload_path)
+
+    @property
+    def picture_url(self):
+        return _image_url(self.picture, "")
 
 
 class Movie(models.Model):

@@ -1,6 +1,7 @@
 import json
 import re
 import tempfile
+from io import BytesIO
 from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
@@ -18,15 +19,18 @@ from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
 from django.core import mail
 from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
+from PIL import Image
 
 from catalog import billing, pesapal
 from legal import services as legal_services
 from legal.models import AgreementAcceptance
 from catalog.models import (
+    AccountProfile,
     CastMember,
     Movie,
     MovieDownload,
@@ -817,6 +821,64 @@ class InputValidationTests(TestCase):
         self.assertIn("#ff9800", style_css)
         self.assertContains(site_page, "vendor/fa/css/all.min.css")
         self.assertNotIn("cdnjs.cloudflare.com", app_js + style_css)
+
+
+class ProfilePictureUploadTests(TestCase):
+    def setUp(self):
+        self.user = make_user(email="picture@example.com")
+        self.client.force_login(self.user)
+        session = self.client.session
+        session["fena_password_at"] = timezone.now().timestamp()
+        session.save()
+
+    @staticmethod
+    def image_upload(name="profile.png", image_format="PNG", size=(32, 32)):
+        output = BytesIO()
+        Image.new("RGB", size, color=(30, 180, 20)).save(output, format=image_format)
+        return SimpleUploadedFile(name, output.getvalue(), content_type=f"image/{image_format.lower()}")
+
+    def test_profile_picture_upload_is_saved_and_returned_in_user_payload(self):
+        with tempfile.TemporaryDirectory() as media_root, override_settings(MEDIA_ROOT=media_root):
+            response = self.client.post(
+                "/api/profile/picture/",
+                {"image": self.image_upload()},
+            )
+            self.assertEqual(response.status_code, 200)
+            profile = AccountProfile.objects.get(user=self.user)
+            self.assertTrue(Path(media_root, profile.picture.name).is_file())
+            self.assertEqual(response.json()["profile_picture"], profile.picture.url)
+
+    def test_profile_picture_upload_rejects_non_image_files(self):
+        response = self.client.post(
+            "/api/profile/picture/",
+            {"image": SimpleUploadedFile("profile.png", b"not an image", content_type="image/png")},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(AccountProfile.objects.filter(user=self.user).exists())
+
+    def test_profile_picture_upload_rejects_files_over_five_megabytes(self):
+        response = self.client.post(
+            "/api/profile/picture/",
+            {
+                "image": SimpleUploadedFile(
+                    "profile.png",
+                    b"x" * (5 * 1024 * 1024 + 1),
+                    content_type="image/png",
+                )
+            },
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("5 MB", response.json()["error"])
+        self.assertFalse(AccountProfile.objects.filter(user=self.user).exists())
+
+    @mock.patch.dict("os.environ", {"VERCEL": "1"})
+    def test_profile_picture_upload_explains_read_only_deployments(self):
+        response = self.client.post(
+            "/api/profile/picture/",
+            {"image": self.image_upload()},
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("writable media storage", response.json()["error"])
 
 
 @override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "email-signup-validation-tests"}})

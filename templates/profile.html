@@ -13,6 +13,25 @@
         <section class="profile-panel">
             <h2>Account details</h2>
             <div id="profileMsg" class="form-success"></div>
+            <form id="profilePictureForm" class="profile-picture-form" enctype="multipart/form-data">
+                <img id="profilePicturePreview" class="profile-picture-preview" src="" alt="Profile picture preview">
+                <div class="profile-picture-fields">
+                    <label class="profile-picture-label" for="profilePictureInput">Profile picture</label>
+                    <p class="form-help" id="profilePictureHelp">JPG, PNG or WebP. Maximum 5 MB.</p>
+                    <input
+                        id="profilePictureInput"
+                        class="profile-picture-input"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        aria-describedby="profilePictureHelp profilePictureMsg"
+                    >
+                    <div class="profile-picture-actions">
+                        <label class="btn ghost btn-sm" for="profilePictureInput"><i class="fas fa-camera" aria-hidden="true"></i> Choose photo</label>
+                        <button class="btn btn-sm" id="uploadProfilePicture" type="submit" disabled>Upload photo</button>
+                    </div>
+                    <div id="profilePictureMsg" class="profile-picture-message" role="status" aria-live="polite"></div>
+                </div>
+            </form>
             <form id="profileForm">
                 <div class="form-row">
                     <label for="profileName">Name</label>

@@ -34,6 +34,7 @@ urlpatterns = [
     path("watchlist/", views.watchlist_list, name="watchlist-list"),
     path("watchlist/add/", views.watchlist_add, name="watchlist-add"),
     path("watchlist/<slug:slug>/", views.watchlist_remove, name="watchlist-remove"),
+    path("profile/picture/", views.profile_picture_update, name="profile-picture-update"),
     path("profile/", views.profile_update, name="profile-update"),
     path("billing/plans/", views.billing_plans, name="billing-plans"),
     path("billing/me/", views.billing_me, name="billing-me"),

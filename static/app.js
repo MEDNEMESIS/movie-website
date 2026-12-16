@@ -4,6 +4,8 @@ const KEYS = {
 
 let SESSION = null;
 let WATCHLIST = [];
+let accountMenuInteractionsBound = false;
+let accountMenuCloseTimer = null;
 
 let scrollIdleTimer = null;
 window.addEventListener(
@@ -273,7 +275,7 @@ async function apiFetch(path, options = {}) {
       credentials: "same-origin",
       ...options,
       headers: {
-        "Content-Type": "application/json",
+        ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
         "X-CSRFToken": csrfToken(),
         ...(options.headers || {}),
       },
@@ -409,7 +411,8 @@ function watchlistIds() {
   return WATCHLIST.map((m) => m.id);
 }
 
-function avatarUrl(name) {
+function avatarUrl(name, photoUrl = "") {
+  if (typeof photoUrl === "string" && photoUrl) return photoUrl;
   const initials =
     (name || "Guest")
       .trim()
@@ -610,22 +613,39 @@ function renderNavbar(page) {
       <span class="days-pill ${access.active ? "" : "expired"}" title="${access.plan} — ${access.label}">
         <i class="fas fa-clock"></i> ${access.unlimited ? "∞" : access.days ? `${access.days}d` : "0d"}
       </span>
-      <img class="profile-picture" src="${avatarUrl(user.name)}" alt="">
-      <div class="profile-text-container" id="profileToggle">
-        <span class="profile-text">${user.name.split(" ")[0]}</span>
-        <i class="fas fa-caret-down"></i>
+      <div class="profile-account">
+        <button class="profile-trigger" type="button" id="profileToggle" aria-label="Account menu for ${escapeHtml(user.name)}" aria-haspopup="menu" aria-expanded="false" aria-controls="profileMenuItems">
+          <span class="profile-avatar-wrap">
+            <img class="profile-picture" src="${avatarUrl(user.name, user.profile_picture)}" alt="">
+            <span class="profile-status-dot" aria-hidden="true"></span>
+          </span>
+          <span class="profile-text">${escapeHtml(user.name.split(" ")[0])}</span>
+          <i class="fas fa-chevron-down profile-chevron" aria-hidden="true"></i>
+        </button>
         <div class="profile-menu" id="profileMenu">
-          <div class="menu-access ${access.active ? "" : "expired"}">
-            <strong>${access.label}</strong>
-            <span>${access.plan}${access.until ? ` · until ${access.until}` : ""}</span>
+          <div class="profile-menu-header">
+            <img class="profile-menu-avatar" src="${avatarUrl(user.name, user.profile_picture)}" alt="">
+            <div class="profile-menu-user">
+              <strong>${escapeHtml(user.name)}</strong>
+              <span>${escapeHtml(user.email || "")}</span>
+            </div>
           </div>
-          <a href="profile.html">My profile</a>
-          <a href="watchlist.html">Watchlist
-            <span class="menu-count" data-watch-count ${WATCHLIST.length ? "" : "hidden"}>${WATCHLIST.length}</span>
-          </a>
-          <a href="plans.html">Plans &amp; billing</a>
-          <a href="/legal/agreements/">Agreements ${user.legal?.pending_required?.length ? `<span class="menu-count">${user.legal.pending_required.length}</span>` : ""}</a>
-          <button type="button" id="logoutBtn">Log out</button>
+          <div class="menu-access ${access.active ? "" : "expired"}">
+            <i class="fas fa-crown" aria-hidden="true"></i>
+            <div>
+              <strong>${escapeHtml(access.label)}</strong>
+              <span>${escapeHtml(access.plan)}${access.until ? ` · until ${escapeHtml(access.until)}` : ""}</span>
+            </div>
+          </div>
+          <div class="profile-menu-links" id="profileMenuItems" role="menu" aria-label="Account">
+            <a href="profile.html" role="menuitem"><i class="fas fa-user-circle" aria-hidden="true"></i><span>My profile</span><i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i></a>
+            <a href="watchlist.html" role="menuitem"><i class="fas fa-bookmark" aria-hidden="true"></i><span>Watchlist</span>
+              <span class="menu-count" data-watch-count ${WATCHLIST.length ? "" : "hidden"}>${WATCHLIST.length}</span>
+            </a>
+            <a href="plans.html" role="menuitem"><i class="fas fa-credit-card" aria-hidden="true"></i><span>Plans &amp; billing</span><i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i></a>
+            <a href="/legal/agreements/" role="menuitem"><i class="fas fa-file-contract" aria-hidden="true"></i><span>Agreements</span>${user.legal?.pending_required?.length ? `<span class="menu-count">${user.legal.pending_required.length}</span>` : `<i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i>`}</a>
+            <button class="profile-logout" type="button" id="logoutBtn" role="menuitem"><i class="fas fa-arrow-right-from-bracket" aria-hidden="true"></i><span>Log out</span></button>
+          </div>
         </div>
       </div>`
     : isAuthPage
@@ -835,7 +855,112 @@ function renderFooter() {
     </footer>`;
 }
 
+function bindProfileMenuInteractions() {
+  if (accountMenuInteractionsBound) return;
+  accountMenuInteractionsBound = true;
+
+  const setOpen = (open) => {
+    const trigger = document.getElementById("profileToggle");
+    const menu = document.getElementById("profileMenu");
+    if (!trigger || !menu) return;
+    menu.classList.toggle("open", open);
+    trigger.classList.toggle("open", open);
+    trigger.setAttribute("aria-expanded", String(open));
+    trigger.closest(".navbar")?.classList.toggle("profile-menu-open", open);
+  };
+
+  document.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const trigger = target.closest("#profileToggle");
+    const menu = document.getElementById("profileMenu");
+    if (trigger && menu) {
+      const opening = !menu.classList.contains("open");
+      setOpen(opening);
+      if (opening && event.detail === 0) {
+        menu.querySelector('[role="menuitem"]')?.focus();
+      }
+      return;
+    }
+    if (menu?.classList.contains("open") && (target.closest('[role="menuitem"]') || !menu.contains(target))) {
+      setOpen(false);
+    }
+  });
+
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch" || !(event.target instanceof Element)) return;
+    if (event.target.closest(".profile-account")) {
+      window.clearTimeout(accountMenuCloseTimer);
+    }
+  });
+
+  document.addEventListener("pointerout", (event) => {
+    if (event.pointerType === "touch" || !(event.target instanceof Element)) return;
+    const account = event.target.closest(".profile-account");
+    const nextAccount =
+      event.relatedTarget instanceof Element ? event.relatedTarget.closest(".profile-account") : null;
+    if (!account || account === nextAccount) return;
+
+    window.clearTimeout(accountMenuCloseTimer);
+    accountMenuCloseTimer = window.setTimeout(() => {
+      const currentAccount = document.querySelector(".profile-account");
+      if (!currentAccount?.matches(":hover")) setOpen(false);
+    }, 200);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const trigger = document.getElementById("profileToggle");
+    const menu = document.getElementById("profileMenu");
+    if (!trigger || !menu) return;
+
+    const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+    if (!items.length) return;
+    const activeIndex = items.indexOf(document.activeElement);
+    const isOpen = menu.classList.contains("open");
+
+    if (event.key === "Escape" && isOpen) {
+      event.preventDefault();
+      setOpen(false);
+      trigger.focus();
+      return;
+    }
+
+    if (
+      (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+      (document.activeElement === trigger || menu.contains(document.activeElement))
+    ) {
+      event.preventDefault();
+      if (!isOpen) setOpen(true);
+      let nextIndex;
+      if (document.activeElement === trigger) {
+        nextIndex = event.key === "ArrowUp" ? items.length - 1 : 0;
+      } else if (event.key === "ArrowDown") {
+        nextIndex = (activeIndex + 1 + items.length) % items.length;
+      } else {
+        nextIndex = (activeIndex - 1 + items.length) % items.length;
+      }
+      items[nextIndex]?.focus();
+      return;
+    }
+
+    if ((event.key === "Home" || event.key === "End") && menu.contains(document.activeElement)) {
+      event.preventDefault();
+      items[event.key === "Home" ? 0 : items.length - 1]?.focus();
+      return;
+    }
+
+    if (event.key === "Tab" && isOpen) {
+      window.setTimeout(() => {
+        const account = document.querySelector(".profile-account");
+        if (!account?.contains(document.activeElement)) setOpen(false);
+      }, 0);
+    }
+  });
+}
+
 function bindChrome() {
+  bindProfileMenuInteractions();
+
   const menuToggle = document.getElementById("menuToggle");
   const menuContainer = document.getElementById("menuContainer");
   if (menuToggle && menuContainer) {
@@ -859,16 +984,6 @@ function bindChrome() {
   const backTop = document.getElementById("backToTop");
   if (backTop) {
     backTop.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
-  }
-
-  const profileToggle = document.getElementById("profileToggle");
-  const profileMenu = document.getElementById("profileMenu");
-  if (profileToggle && profileMenu) {
-    profileToggle.addEventListener("click", (e) => {
-      e.stopPropagation();
-      profileMenu.classList.toggle("open");
-    });
-    document.addEventListener("click", () => profileMenu.classList.remove("open"));
   }
 
   const notifToggle = document.getElementById("notifToggle");
@@ -1844,6 +1959,71 @@ async function renderProfile() {
     if (nav) nav.innerHTML = renderNavbar("profile");
     bindChrome();
   };
+  const pictureInput = document.getElementById("profilePictureInput");
+  const picturePreview = document.getElementById("profilePicturePreview");
+  const pictureUpload = document.getElementById("uploadProfilePicture");
+  const pictureMessage = document.getElementById("profilePictureMsg");
+  let previewObjectUrl = "";
+  const setPictureMessage = (message, type = "") => {
+    pictureMessage.textContent = message;
+    pictureMessage.className = `profile-picture-message${type ? ` ${type}` : ""}`;
+  };
+  picturePreview.src = avatarUrl(user.name, user.profile_picture);
+  pictureInput.addEventListener("change", () => {
+    const file = pictureInput.files[0];
+    pictureUpload.disabled = !file;
+    setPictureMessage("");
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      pictureInput.value = "";
+      pictureUpload.disabled = true;
+      setPictureMessage("Choose an image smaller than 5 MB.", "error");
+      return;
+    }
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      pictureInput.value = "";
+      pictureUpload.disabled = true;
+      setPictureMessage("Choose a JPG, PNG or WebP image.", "error");
+      return;
+    }
+    if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = URL.createObjectURL(file);
+    picturePreview.src = previewObjectUrl;
+  });
+  document.getElementById("profilePictureForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const file = pictureInput.files[0];
+    if (!file) return;
+    pictureUpload.disabled = true;
+    pictureUpload.textContent = "Uploading…";
+    setPictureMessage("");
+    const formData = new FormData();
+    formData.append("image", file);
+    try {
+      const response = await apiFetch("/profile/picture/", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setPictureMessage(data.error || "Could not upload your profile picture.", "error");
+        return;
+      }
+      SESSION = data;
+      pictureInput.value = "";
+      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+      previewObjectUrl = "";
+      picturePreview.src = avatarUrl(data.name, data.profile_picture);
+      setPictureMessage("Profile picture updated.", "success");
+      repaint();
+    } catch (error) {
+      console.warn("Could not upload profile picture.", error);
+      setPictureMessage("Could not reach the server. Please try again.", "error");
+    } finally {
+      pictureUpload.disabled = !pictureInput.files.length;
+      pictureUpload.textContent = "Upload photo";
+    }
+  });
   repaint();
 
   // Days left can change while this tab is open (a payment lands in another tab), so re-read it.

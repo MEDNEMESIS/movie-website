@@ -985,6 +985,8 @@ Bunny webhook (README §8) — it needs the public Vercel URL too.
   `MEDIA_ROOT` and raise `OSError: [Errno 30] Read-only file system: '/var/task/media'` on
   Vercel. Use the matching URL fields (`poster`, `backdrop`, `photo`) instead and leave the
   file fields empty — the template helpers fall back to the URL whenever no file is uploaded.
+- Account profile-picture uploads require a deployment with writable media storage; on Vercel
+  the endpoint returns an explicit unavailable response until persistent storage is configured.
 - Vercel is fine for a demo/test deployment; a small VPS (see `recommendations.md`) remains the
   cheaper, simpler option for production.
 - Never use live Pesapal keys or `DEBUG=True` on a public preview URL.
