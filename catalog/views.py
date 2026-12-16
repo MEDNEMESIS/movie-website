@@ -17,6 +17,7 @@ from django.contrib.auth.models import User
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib.sessions.models import Session
 from django.core.cache import cache
+from django.core.paginator import Paginator, EmptyPage
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.core.validators import URLValidator, validate_email
@@ -29,9 +30,10 @@ from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import url_has_allowed_host_and_scheme, urlsafe_base64_decode, urlsafe_base64_encode
-from django.views.decorators.cache import never_cache
+from django.views.decorators.cache import cache_page, never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
+from django.views.decorators.vary import vary_on_cookie, vary_on_headers
 
 from legal import services as legal_services
 from legal.services import LegalConsentError
@@ -223,14 +225,28 @@ def _download_payload(user, movie, allowance=None):
     return allowance
 
 
+@cache_page(60 * 10)
+@vary_on_cookie
+@vary_on_headers("Accept-Language")
 @login_required
 @require_GET
 def movie_list(request):
-    movies = Movie.objects.filter(is_published=True).select_related("vj")
+    movies = (
+        Movie.objects.filter(is_published=True)
+        .select_related("vj")
+        .only(
+            "slug", "title", "year", "rating", "runtime", "age", "kind",
+            "genres", "description", "poster", "backdrop", "featured",
+            "tag_new", "tag_popular", "tag_trends", "is_published",
+            "vj_id", "vj__name", "vj__slug", "vj__photo", "vj__status",
+            "bunny_video_id", "bunny_library_id", "stream_status", "encode_progress",
+        )
+    )
     tag = request.GET.get("tag")
     kind = request.GET.get("type")
     vj_slug = (request.GET.get("vj") or "").strip()
     query = (request.GET.get("q") or "").strip().lower()[:100]
+
     if kind in {Movie.Kind.MOVIE, Movie.Kind.SERIES}:
         movies = movies.filter(kind=kind)
     if vj_slug:
@@ -241,23 +257,63 @@ def movie_list(request):
         movies = movies.filter(tag_popular=True)
     elif tag == "trends":
         movies = movies.filter(tag_trends=True)
-    access = billing.has_access(request.user)
-    payload = [_strip_stream(movie.to_api(include_cast=False), request, access) for movie in movies]
     if query:
-        payload = [
-            item
-            for item in payload
-            if query in " ".join([item["title"], item["desc"], str(item["year"]), *item["genre"]]).lower()
-        ]
-    return JsonResponse(payload, safe=False)
+        movies = movies.filter(
+            Q(title__icontains=query)
+            | Q(description__icontains=query)
+            | Q(genres__icontains=query)
+        )
+
+    access = billing.has_access(request.user)
+    paginator = Paginator(movies, 24)
+    page_number = request.GET.get("page", 1)
+
+    try:
+        page = paginator.page(page_number)
+    except EmptyPage:
+        return JsonResponse(
+            {
+                "results": [],
+                "page": 1,
+                "pages": 0,
+                "total": 0,
+                "has_next": False,
+                "has_prev": False,
+            },
+            safe=False,
+        )
+
+    payload = [
+        _strip_stream(movie.to_api(include_cast=False), request, access)
+        for movie in page.object_list
+    ]
+
+    return JsonResponse(
+        {
+            "results": payload,
+            "page": page.number,
+            "pages": paginator.num_pages,
+            "total": paginator.count,
+            "has_next": page.has_next(),
+            "has_prev": page.has_previous(),
+        },
+        safe=False,
+    )
 
 
+@cache_page(60 * 10)
+@vary_on_cookie
+@vary_on_headers("Accept-Language")
 @require_GET
 def movie_detail(request, slug):
     if not billing.has_access(request.user):
         return _paywall()
     try:
-        movie = Movie.objects.select_related("vj").prefetch_related("cast").get(slug=slug, is_published=True)
+        movie = (
+            Movie.objects.select_related("vj")
+            .prefetch_related("cast")
+            .get(slug=slug, is_published=True)
+        )
     except Movie.DoesNotExist:
         return _json_error("Title not found.", 404)
     if movie.bunny_video_id and not movie.stream_ready:
@@ -334,10 +390,15 @@ def episode_detail(request, pk):
     return JsonResponse(payload)
 
 
+@cache_page(60 * 15)
+@vary_on_cookie
+@vary_on_headers("Accept-Language")
 @require_GET
 def vj_list(request):
-    vjs = VJ.objects.filter(status=VJ.Status.APPROVED).annotate(
-        movie_count=Count("movies", filter=Q(movies__is_published=True))
+    vjs = (
+        VJ.objects.filter(status=VJ.Status.APPROVED)
+        .annotate(movie_count=Count("movies", filter=Q(movies__is_published=True)))
+        .only("id", "name", "slug", "bio", "location", "languages", "photo", "is_featured", "status")
     )
     query = (request.GET.get("q") or "").strip().lower()[:100]
     payload = [vj.to_api(movie_count=vj.movie_count) for vj in vjs]
@@ -351,6 +412,9 @@ def vj_list(request):
     return JsonResponse(payload, safe=False)
 
 
+@cache_page(60 * 10)
+@vary_on_cookie
+@vary_on_headers("Accept-Language")
 @require_GET
 def vj_detail(request, slug):
     try:

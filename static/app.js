@@ -7,6 +7,26 @@ let WATCHLIST = [];
 let accountMenuInteractionsBound = false;
 let accountMenuCloseTimer = null;
 
+// Centralized loading state — multiple features can request loading at once.
+// The body shows a subtle overlay while any request is in flight.
+const LOADING_KEYS = new Set();
+
+function setLoading(key, isLoading) {
+  if (isLoading) LOADING_KEYS.add(key);
+  else LOADING_KEYS.delete(key);
+  document.body.classList.toggle("is-loading", LOADING_KEYS.size > 0);
+  document.body.dataset.loadingCount = String(LOADING_KEYS.size);
+}
+
+async function apiFetchWithLoading(path, options = {}, loadingKey = null) {
+  if (loadingKey) setLoading(loadingKey, true);
+  try {
+    return await apiFetch(path, options);
+  } finally {
+    if (loadingKey) setLoading(loadingKey, false);
+  }
+}
+
 let scrollIdleTimer = null;
 window.addEventListener(
   "scroll",
@@ -70,6 +90,40 @@ function starRatingMarkup(rating) {
 function safeUrl(value) {
   const url = String(value || "");
   return /^(https?:\/\/|\/)/i.test(url) ? escapeHtml(url) : "";
+}
+
+/* ---------- Skeleton screens (movie catalog) ---------- */
+
+function skeletonMovieCard() {
+  return `
+    <div class="card skeleton-card">
+      <div class="card-media skeleton-media">
+        <div class="skeleton-poster"></div>
+        <div class="skeleton-line short"></div>
+      </div>
+      <div class="card-body">
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line short"></div>
+        <div class="skeleton-line short"></div>
+      </div>
+    </div>`;
+}
+
+function skeletonMovieGrid(count = 8) {
+  return Array.from({ length: count }, skeletonMovieCard).join("");
+}
+
+/* ---------- Skeleton screens (profile) ---------- */
+
+function skeletonProfilePanel() {
+  return `
+    <div class="profile-panel skeleton-panel">
+      <div class="skeleton-avatar"></div>
+      <div class="skeleton-line"></div>
+      <div class="skeleton-line short"></div>
+      <div class="skeleton-line"></div>
+      <div class="skeleton-line short"></div>
+    </div>`;
 }
 
 function whatsappShareUrl(title, url) {
@@ -303,7 +357,7 @@ async function apiFetch(path, options = {}) {
 
 async function fetchSession() {
   try {
-    const res = await fetch(`${API_BASE}/auth/me/`, { credentials: "same-origin", cache: "no-store" });
+    const res = await apiFetchWithLoading("/auth/me/", { cache: "no-store" }, "session");
     if (!res.ok) {
       if (res.status === 401) {
         const data = await res.json().catch(() => null);
@@ -330,7 +384,7 @@ async function fetchWatchlist() {
     return;
   }
   try {
-    const res = await apiFetch("/watchlist/");
+    const res = await apiFetchWithLoading("/watchlist/", {}, "watchlist");
     WATCHLIST = res.ok ? await res.json() : [];
   } catch (error) {
     console.warn("Could not load the watchlist.", error);
@@ -375,7 +429,7 @@ function notificationItem(item) {
   const kind = item.type === "series" ? "Series" : "Movie";
   return `
     <a class="notif-item" href="details.html?id=${encodeURIComponent(item.id)}">
-      ${poster ? `<img src="${poster}" alt="">` : `<span class="notif-thumb"><i class="fas fa-film"></i></span>`}
+      ${poster ? `<img src="${poster}" alt="" loading="lazy" decoding="async">` : `<span class="notif-thumb"><i class="fas fa-film"></i></span>`}
       <span class="notif-copy">
         <strong>${escapeHtml(item.title)}</strong>
         ${item.desc ? `<span class="notif-desc">${escapeHtml(item.desc)}</span>` : ""}
@@ -483,7 +537,7 @@ function movieCard(movie) {
     <div class="card">
       <a class="card-link" href="details.html?id=${encodeURIComponent(movie.id)}">
         <div class="card-media">
-          <img src="${poster}" alt="${escapeHtml(movie.title)}" loading="lazy">
+          <img src="${poster}" alt="${escapeHtml(movie.title)}" loading="lazy" decoding="async">
           <span class="card-overlay">
             <span class="card-cta"><i class="fas fa-play"></i> Watch</span>
           </span>
@@ -637,13 +691,18 @@ function renderNavbar(page) {
               <span>${escapeHtml(access.plan)}${access.until ? ` · until ${escapeHtml(access.until)}` : ""}</span>
             </div>
           </div>
-          <div class="profile-menu-links" id="profileMenuItems" role="menu" aria-label="Account">
-            <a href="profile.html" role="menuitem"><i class="fas fa-user-circle" aria-hidden="true"></i><span>My profile</span><i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i></a>
-            <a href="watchlist.html" role="menuitem"><i class="fas fa-bookmark" aria-hidden="true"></i><span>Watchlist</span>
+          <div class="profile-menu-divider"></div>
+          <div class="profile-menu-group" id="profileMenuItems" role="menu" aria-label="Account">
+            <a href="profile.html" role="menuitem" class="profile-menu-item active"><i class="fas fa-user-circle" aria-hidden="true"></i><span>My profile</span><i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i></a>
+            <a href="watchlist.html" role="menuitem" class="profile-menu-item"><i class="fas fa-bookmark" aria-hidden="true"></i><span>Watchlist</span>
               <span class="menu-count" data-watch-count ${WATCHLIST.length ? "" : "hidden"}>${WATCHLIST.length}</span>
             </a>
-            <a href="plans.html" role="menuitem"><i class="fas fa-credit-card" aria-hidden="true"></i><span>Plans &amp; billing</span><i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i></a>
-            <a href="/legal/agreements/" role="menuitem"><i class="fas fa-file-contract" aria-hidden="true"></i><span>Agreements</span>${user.legal?.pending_required?.length ? `<span class="menu-count">${user.legal.pending_required.length}</span>` : `<i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i>`}</a>
+            <a href="plans.html" role="menuitem" class="profile-menu-item"><i class="fas fa-credit-card" aria-hidden="true"></i><span>Plans &amp; billing</span><i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i></a>
+            <a href="/legal/agreements/" role="menuitem" class="profile-menu-item"><i class="fas fa-file-contract" aria-hidden="true"></i><span>Agreements</span>${user.legal?.pending_required?.length ? `<span class="menu-count">${user.legal.pending_required.length}</span>` : `<i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i>`}</a>
+            <a href="contact.html" role="menuitem" class="profile-menu-item"><i class="fas fa-question-circle" aria-hidden="true"></i><span>Help &amp; support</span><i class="fas fa-chevron-right menu-row-arrow" aria-hidden="true"></i></a>
+          </div>
+          <div class="profile-menu-divider"></div>
+          <div class="profile-menu-danger">
             <button class="profile-logout" type="button" id="logoutBtn" role="menuitem"><i class="fas fa-arrow-right-from-bracket" aria-hidden="true"></i><span>Log out</span></button>
           </div>
         </div>
@@ -1989,7 +2048,23 @@ async function renderProfile() {
     if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
     previewObjectUrl = URL.createObjectURL(file);
     picturePreview.src = previewObjectUrl;
+    const removeBtn = document.getElementById("removeProfilePicture");
+    if (removeBtn) removeBtn.style.display = "inline-flex";
   });
+
+  const removeBtn = document.getElementById("removeProfilePicture");
+  if (removeBtn && picturePreview.src) {
+    removeBtn.style.display = "inline-flex";
+    removeBtn.addEventListener("click", () => {
+      pictureInput.value = "";
+      pictureUpload.disabled = true;
+      previewObjectUrl = "";
+      picturePreview.src = avatarUrl(user.name, "");
+      removeBtn.style.display = "none";
+      setPictureMessage("Profile picture removed.", "success");
+    });
+  }
+
   document.getElementById("profilePictureForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const file = pictureInput.files[0];
@@ -2000,10 +2075,10 @@ async function renderProfile() {
     const formData = new FormData();
     formData.append("image", file);
     try {
-      const response = await apiFetch("/profile/picture/", {
+      const response = await apiFetchWithLoading("/profile/picture/", {
         method: "POST",
         body: formData,
-      });
+      }, "profile-picture");
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         setPictureMessage(data.error || "Could not upload your profile picture.", "error");
@@ -3142,7 +3217,7 @@ const PAGES_WITH_MOVIES = new Set(["home", "movies", "series", "popular", "trend
 document.addEventListener("DOMContentLoaded", async () => {
   const page = document.body.dataset.page || "home";
   await Promise.all([
-    PAGES_WITH_MOVIES.has(page) ? fetchMovies() : Promise.resolve(),
+    PAGES_WITH_MOVIES.has(page) ? fetchMovies(readPageParam()) : Promise.resolve(),
     fetchSession(),
   ]);
   if (SESSION?.legal?.pending_required?.length && !location.pathname.startsWith("/legal/")) {
